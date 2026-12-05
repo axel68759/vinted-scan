@@ -63,11 +63,11 @@ class Settings(BaseSettings):
     deals_max_ratio: float = 0.6  # prix <= 60 % de la médiane du groupe
     deals_min_price_cents: int = 500  # 5 € : en dessous, presque rien à gagner
     deals_min_saving_cents: int = 1000  # au moins 10 € d'écart avec la médiane
-    # Titres exclus (regex Postgres, insensible à la casse) : demandes, emballages vides, lots.
+    # Titres exclus (regex Postgres, insensible à la casse, mots entiers) : demandes et
+    # emballages vides. Mesuré : 33 titres exclus sur 84 128, dont environ 4 à tort.
     deals_exclude_title_regex: str = (
-        r"\m(cherche|recherche|search|looking|suche|zoek|busco|cerco|vide|vides|empty|vazias"
-        r"|leer|boîte|boite|box|étui|etui|case|emballage|packaging|lot|bundle|réserv|reserv"
-        r"|échange|echange|swap|tausch)"
+        r"\m(je cherche|recherche|looking for|searching|suche|busco|cerco|vide|vides|empty"
+        r"|vazias|vazio|vacío|vacía|vuoto|vuota|leere|leeres)\M"
     )
 
     api_host: str = "127.0.0.1"

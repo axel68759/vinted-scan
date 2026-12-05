@@ -71,11 +71,15 @@ async def test_deal_filters_measured_on_real_data(clean: asyncpg.Pool) -> None:
         item(3, price=300, brand="Nike", condition="Bon état", title="Nike pas chère"),
         item(4, price=900, brand="Nike", condition="Bon état", title="Je cherche cette paire"),
         item(5, price=800, brand="Nike", condition="Bon état", title="Boîte vide Nike"),
+        # Mots proches mais légitimes : ils ne doivent pas être exclus.
+        item(6, price=900, brand="Nike", condition="Bon état", title="Lot de 2 boxers, lotion"),
+        # Sous le ratio 0,9 mais à moins de 10 € de la médiane (~40 €).
+        item(7, price=3200, brand="Nike", condition="Bon état", title="Nike presque au prix"),
     ]
     await upsert_items(clean, extra, source="catalog_feed", catalog_id=10)
     await compute_market_stats(clean, 30)
     loose = await find_deals(clean, min_group=20, max_ratio=0.6)
-    assert {d["id"] for d in loose} == {1, 3, 4, 5}
+    assert {d["id"] for d in loose} == {1, 3, 4, 5, 6}
     strict = await find_deals(
         clean,
         min_group=20,
@@ -84,7 +88,10 @@ async def test_deal_filters_measured_on_real_data(clean: asyncpg.Pool) -> None:
         min_saving_cents=1000,
         exclude_title_regex=Settings().deals_exclude_title_regex,
     )
-    assert [d["id"] for d in strict] == [1]  # 3 € < plancher ; 4 et 5 exclus par leur titre
-    # Économie minimale : une annonce à 30 € pour une médiane d'environ 40 € n'est pas retenue.
-    gap = await find_deals(clean, min_group=20, max_ratio=0.9, min_saving_cents=2500)
-    assert all(d["median_cents"] - d["price_cents"] >= 2500 for d in gap)
+    # 3 € < plancher ; 4 et 5 exclus par leur titre ; 6 gardée (« lot », « boxers », « lotion »).
+    assert {d["id"] for d in strict} == {1, 6}
+    # Économie minimale : l'annonce 7 passe le ratio 0,9 mais pas les 10 € d'écart.
+    wide = await find_deals(clean, min_group=20, max_ratio=0.9)
+    assert 7 in {d["id"] for d in wide}
+    saving = await find_deals(clean, min_group=20, max_ratio=0.9, min_saving_cents=1000)
+    assert 7 not in {d["id"] for d in saving} and 1 in {d["id"] for d in saving}
