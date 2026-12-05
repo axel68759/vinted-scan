@@ -128,11 +128,16 @@ def test_4_blocked_proxy_cools_down_and_scraping_continues() -> None:
         return [e for e in evs if e["event"] == "proxy.cooldown" and int(e["id"]) > last]
 
     assert wait_for(cooldown_events, timeout=30), "aucun proxy.cooldown après les 429"
-    unhealthy = wait_for(
-        lambda: [p for p in HTTP.get(f"{API}/api/proxies").json() if not p["healthy"]],
-        timeout=15,
-    )
-    assert len(unhealthy) == 1, unhealthy
+
+    # L'état des proxies est copié en base toutes les 10 s, et un cooldown peut ne durer que 5 s :
+    # « healthy = false » est un instantané qu'on peut rater. Pendant les 30 s de 429, le
+    # dernier statut du proxy bloqué reste 429 (aucun succès possible) : ça, c'est stable.
+    def blocked() -> list[dict[str, object]]:
+        rows = HTTP.get(f"{API}/api/proxies").json()
+        return [p for p in rows if p["last_status"] == "429" and p["consecutive_failures"] >= 1]
+
+    hit = wait_for(blocked, timeout=20)
+    assert len(hit) == 1, HTTP.get(f"{API}/api/proxies").json()
     assert wait_for(lambda: item_count() > before, timeout=30), "le scraping s'est arrêté"
     HTTP.post(f"{FAKE}/__admin/clear")
 
@@ -165,7 +170,15 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     assert wait_for(lambda: cursor_pages("page > 1"), timeout=60), "aucune tranche avancée"
     before = cursor_pages("page > 1 AND state = 'pending'")
     started = container_started_at("scraper")
-    compose("exec", "-T", "scraper", "python", "-c", KILL_SCRAPER)
+    # Le conteneur s'arrête avec le scraper et emporte ce `exec` : 137 (SIGKILL) est attendu.
+    killed = subprocess.run(
+        [*COMPOSE, "exec", "-T", "scraper", "python", "-c", KILL_SCRAPER],
+        cwd=ROOT,
+        env=ENV,
+        capture_output=True,
+        text=True,
+    )
+    assert killed.returncode in (0, 137), killed.stderr
 
     assert wait_for(lambda: container_started_at("scraper") > started, timeout=60), (
         "le scraper n'a pas redémarré"
