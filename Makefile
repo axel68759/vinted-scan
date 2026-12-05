@@ -4,7 +4,7 @@ TEST_DB ?= vscan-test-db
 E2E = POSTGRES_PASSWORD=vscan-e2e docker compose -f docker-compose.yml -f docker-compose.e2e.yml -p vscan-e2e
 export VSCAN_TEST_ADMIN_DSN ?= postgresql://vscan:vscan@localhost:55432/postgres
 
-.PHONY: install test test-py test-web lint fmt build up down e2e e2e-up e2e-down e2e-test test-db
+.PHONY: install test test-py test-web lint fmt build up down e2e e2e-up e2e-down e2e-test e2e-browser test-db
 
 install:
 	$(UV) sync
@@ -58,6 +58,10 @@ e2e-up:
 e2e-down:
 	$(E2E) logs --no-color > artifacts/e2e-compose.log 2>&1 || true
 	$(E2E) down -v
+
+# Navigateur des tests du dashboard (une fois par machine ; en CI : --with-deps).
+e2e-browser:
+	$(UV) run playwright install chromium
 
 e2e: e2e-up
 	$(UV) run pytest -q -m e2e tests/e2e; status=$$?; $(MAKE) e2e-down; exit $$status
