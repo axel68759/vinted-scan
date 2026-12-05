@@ -14,7 +14,7 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 
 from vscan.config import Settings
-from vscan.logs import get_logger
+from vscan.logs import get_logger, scrub
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, ProxySlot
 from vscan.vinted import Page, extract_catalog_tree, parse_items_page
@@ -59,14 +59,20 @@ class VintedClient:
     async def _session_ready(self, *, force: bool = False) -> AsyncSession:
         if force or self._session is None or self._generation != self.slot.session_generation:
             await self.close()
-            self._session = AsyncSession(
+            session = AsyncSession(
                 impersonate=self.settings.impersonate,
                 proxy=self.slot.url,
                 timeout=self.settings.request_timeout_s,
             )
+            try:
+                resp = await session.get(self.settings.vinted_web_url.rstrip("/") + "/")
+            except BaseException:
+                await session.close()
+                raise
+            # La session n'est gardée qu'une fois la page d'accueil obtenue.
+            self._session = session
             self._generation = self.slot.session_generation
-            resp = await self._session.get(self.settings.vinted_web_url.rstrip("/") + "/")
-            has_token = "access_token_web" in self._session.cookies
+            has_token = "access_token_web" in session.cookies
             log.info(
                 "session.new",
                 proxy=self.slot.label,
@@ -124,7 +130,8 @@ class Fetcher:
             await c.close()
 
     async def items(self, params: dict[str, Any], **ctx: Any) -> FetchResult:
-        """`GET /svc-catalogue/items`. `ctx` (kind, catalog_id, page…) va dans les logs."""
+        """`GET /svc-catalogue/items`. `ctx` (kind, catalog_id…) s'ajoute aux logs ; il ne
+        peut pas écraser les champs mesurés (proxy, status, latency_ms, page…)."""
         full = {"per_page": self.settings.per_page, "order": "newest_first", **params}
         slot = await self.pool.acquire()
         started = time.perf_counter()
@@ -146,19 +153,23 @@ class Fetcher:
         latency_ms = int((time.perf_counter() - started) * 1000)
         cooldown = self.pool.release(slot, outcome)
         self.metrics.record_request(slot.label, outcome, latency_ms)
-        fields = dict(
-            proxy=slot.label,
-            status=status,
-            latency_ms=latency_ms,
-            page=full.get("page"),
+        fields = {
             **ctx,
-        )
+            "proxy": slot.label,
+            "status": status,
+            "latency_ms": latency_ms,
+            "page": full.get("page"),
+        }
+        if error is not None:
+            error = scrub(error)  # les erreurs curl citent l'hôte du proxy
         if outcome is Outcome.OK and page is not None:
-            log.info("request.ok", items=len(page.items), skipped=page.skipped, **fields)
+            fields.update(items=len(page.items), skipped=page.skipped)
+            log.info("request.ok", **fields)
         elif outcome in (Outcome.RATE_LIMITED, Outcome.FORBIDDEN):
             log.warning("request.blocked", **fields)
         else:
-            log.warning("request.failed", outcome=outcome.value, error=error, **fields)
+            fields.update(outcome=outcome.value, error=error)
+            log.warning("request.failed", **fields)
         if cooldown:
             log.warning(
                 "proxy.cooldown",
@@ -182,11 +193,14 @@ class Fetcher:
             outcome = classify(status)
             if outcome is not Outcome.OK:
                 raise RuntimeError(f"/catalog a répondu {status}")
-            tree = extract_catalog_tree(html)
-            return tree
-        except ValueError:
-            outcome = Outcome.PARSE_ERROR
-            raise
+            try:
+                return extract_catalog_tree(html)
+            except Exception:
+                outcome = Outcome.PARSE_ERROR
+                raise
+        except RequestException as exc:
+            outcome = Outcome.NET_ERROR
+            raise RuntimeError(f"/catalog injoignable : {scrub(str(exc))[:200]}") from None
         finally:
             latency_ms = int((time.perf_counter() - started) * 1000)
             self.pool.release(slot, outcome)

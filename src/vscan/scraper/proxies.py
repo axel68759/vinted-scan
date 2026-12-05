@@ -19,10 +19,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 import asyncpg
 
 from vscan.config import Settings
+from vscan.logs import register_secrets
 
 
 class Outcome(StrEnum):
@@ -32,6 +34,29 @@ class Outcome(StrEnum):
     HTTP_ERROR = "http_error"
     NET_ERROR = "net_error"
     PARSE_ERROR = "parse_error"
+
+
+def proxy_secrets(urls: list[str]) -> list[str]:
+    """Tout ce qui identifie un proxy : URL, identifiants, hôte, hôte:port.
+
+    Les messages d'erreur de curl citent l'hôte nu (« Could not resolve proxy: h »), que le
+    masquage des URLs ne voit pas : on masque donc aussi ces morceaux.
+    """
+    out: list[str] = []
+    for url in urls:
+        out.append(url)
+        try:
+            parts = urlsplit(url if "://" in url else f"http://{url}")
+            port = parts.port
+        except ValueError:
+            continue
+        if parts.password:
+            out.append(parts.password)
+        if parts.hostname:
+            out.append(parts.hostname)
+            if port:
+                out.append(f"{parts.hostname}:{port}")
+    return out
 
 
 def proxy_label(index: int, url: str | None) -> str:
@@ -114,6 +139,7 @@ class ProxyPool:
     @classmethod
     def from_settings(cls, settings: Settings) -> ProxyPool:
         urls: list[str | None] = list(settings.proxy_list()) or [None]
+        register_secrets(proxy_secrets([u for u in urls if u]))
         slots = [
             ProxySlot(
                 label=proxy_label(i + 1, url),

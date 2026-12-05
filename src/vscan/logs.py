@@ -211,7 +211,8 @@ def setup_logging(level: str = "INFO", *, persist: bool = True) -> None:
     structlog.configure(
         processors=processors,
         wrapper_class=structlog.make_filtering_bound_logger(lvl),
-        logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
+        # sys.stdout relu à chaque fois (il peut être remplacé, par les tests notamment).
+        logger_factory=lambda *_: structlog.PrintLogger(file=sys.stdout),
         cache_logger_on_first_use=False,
     )
 

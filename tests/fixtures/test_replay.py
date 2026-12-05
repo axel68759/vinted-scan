@@ -138,3 +138,9 @@ def test_search_params_use_attribute_ids_and_exclusive_upper_bound() -> None:
     }
     assert "catalog_ids" not in p
     assert "price_from" not in search_params(price_from_cents=0)
+
+
+def test_search_params_zero_upper_bound_is_omitted() -> None:
+    from vscan.vinted import search_params
+
+    assert "price_to" not in search_params(price_to_cents=0)

@@ -228,17 +228,19 @@ def search_params(
     price_from_cents: int | None = None,
     price_to_cents: int | None = None,
 ) -> dict[str, str | int]:
-    """Paramètres de `/svc-catalogue/items`. La catégorie passe par `attribute_ids[catalog]` :
-    `catalog_ids` est accepté mais IGNORÉ par Vinted (relevé le 2026-12-05).
-    Les bornes de prix sont incluses, en euros ; `price_to_cents` est ici EXCLU (on envoie
-    la borne -1 centime), pour que des tranches contiguës ne se recouvrent pas.
+    """Paramètres de `/svc-catalogue/items`, pour la tranche de prix [from, to[ en centimes.
+
+    La catégorie passe par `attribute_ids[catalog]` : `catalog_ids` est accepté mais IGNORÉ
+    par Vinted (relevé le 2026-12-05). Vinted prend des bornes en euros, toutes deux
+    incluses : on envoie donc `to - 1` centime, pour que des tranches contiguës ne se
+    recouvrent pas.
     """
     params: dict[str, str | int] = {"page": page, "order": "newest_first"}
     if catalog_id is not None:
         params["attribute_ids[catalog]"] = catalog_id
     if price_from_cents is not None and price_from_cents > 0:
         params["price_from"] = f"{price_from_cents / 100:.2f}"
-    if price_to_cents is not None:
+    if price_to_cents is not None and price_to_cents > 0:
         params["price_to"] = f"{(price_to_cents - 1) / 100:.2f}"
     return params
 

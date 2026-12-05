@@ -79,8 +79,10 @@ class Metrics:
                 [k[1] for k in keys],
                 *[[getattr(data[k], c) for k in keys] for c in _COLS],
             )
-        except BaseException:
-            # Échec d'écriture : on remet les compteurs pour la prochaine tentative.
+        except (asyncpg.PostgresError, OSError):
+            # Échec d'écriture : on remet les compteurs pour la prochaine tentative. (Une
+            # annulation en plein INSERT n'est pas rejouée : mieux vaut perdre une minute de
+            # compteurs que la compter deux fois.)
             for k, v in data.items():
                 cur = self._data[k]
                 for c in _COLS:

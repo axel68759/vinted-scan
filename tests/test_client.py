@@ -93,3 +93,34 @@ async def test_persist_proxy_state(clean: asyncpg.Pool) -> None:
     assert all("h1" not in r["proxy"] and "u:p" not in r["proxy"] for r in rows)
     await persist_state(clean, pool.slots[:1])
     assert await clean.fetchval("SELECT count(*) FROM proxy_state") == 1
+
+
+async def test_dead_proxy_host_never_logged(capsys: object) -> None:
+    from vscan.logs import setup_logging
+
+    setup_logging("INFO", persist=False)
+    host = "proxy-secret-host.invalid"
+    s = settings_for("http://127.0.0.1:9", [f"http://user:pw@{host}:3128"])
+    fetcher = Fetcher(s, ProxyPool.from_settings(s), Metrics())
+    try:
+        r = await fetcher.items({"page": 1}, kind="test")
+        assert r.outcome is Outcome.NET_ERROR and r.error and host not in r.error
+        try:
+            await fetcher.catalog_tree()
+        except RuntimeError as exc:
+            assert host not in str(exc)
+    finally:
+        await fetcher.close()
+    out = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "request.failed" in out and host not in out and "pw" not in out
+
+
+async def test_ctx_cannot_clobber_measured_fields() -> None:
+    async with fake_vinted() as h:
+        s = settings_for(h.url, [])
+        fetcher = Fetcher(s, ProxyPool.from_settings(s), Metrics())
+        try:
+            r = await fetcher.items({"page": 2}, page=99, proxy="x", kind="test")
+            assert r.outcome is Outcome.OK and r.page is not None and r.page.current_page == 2
+        finally:
+            await fetcher.close()
