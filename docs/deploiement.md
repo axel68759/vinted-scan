@@ -33,7 +33,7 @@ Les trois services ont `restart: unless-stopped` ; scraper et api ont aussi tini
 ## Accès au dashboard
 
 - **Tailscale** (recommandé) : avec `VSCAN_BIND` réglé sur l'IP Tailscale, ouvrir `http://<ip-tailscale>:8000` depuis un appareil du tailnet.
-  Au démarrage du VPS, Docker doit trouver l'IP Tailscale déjà présente, sinon la publication du port échoue et l'API ne démarre pas. Pour garantir l'ordre : `systemctl edit docker`, puis ajouter `[Unit]`, `After=tailscaled.service` et `Wants=tailscaled.service`. Autre solution : garder `VSCAN_BIND=127.0.0.1` et exposer le port au tailnet avec `tailscale serve --bg 8000`.
+  Au démarrage du VPS, Docker doit trouver l'IP Tailscale déjà présente, sinon la publication du port échoue et l'API ne démarre pas. Pour garantir l'ordre : `systemctl edit docker`, puis ajouter `[Unit]`, `After=tailscaled.service` et `Wants=tailscaled.service`. Autre solution : garder `VSCAN_BIND=127.0.0.1` et lancer `tailscale serve --bg 8000`. Le dashboard est alors servi en HTTPS sur `https://<machine>.<tailnet>.ts.net/` (port 443, HTTPS à activer dans la console du tailnet), et non sur `http://<ip-tailscale>:8000`.
 - **Tunnel SSH** : avec `VSCAN_BIND=127.0.0.1`, lancer `ssh -N -L 8000:127.0.0.1:8000 <vps>`, puis ouvrir `http://localhost:8000`.
 
 Le dashboard n'a pas d'authentification : il ne doit jamais être lié à `0.0.0.0` ni à l'IP publique.

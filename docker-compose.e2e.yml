@@ -16,8 +16,10 @@ x-scraper-env: &scraper-env
   VSCAN_VINTED_API_URL: http://fake-vinted:8080
   # Identifiants factices des faux proxies : servent à vérifier qu'ils sont masqués.
   VSCAN_PROXY_URLS: http://e2e:pw-p1@fake-proxies:9001,http://e2e:pw-p2@fake-proxies:9002,http://e2e:pw-p3@fake-proxies:9003
-  VSCAN_PROXY_INTERVAL_S: "0.1"
-  VSCAN_PROXY_INTERVAL_MIN_S: "0.05"
+  # Débit modéré (1 req/s par proxy, plancher 0,5 s) : le rattrapage dure plusieurs minutes,
+  # il y a donc toujours des tranches en cours quand le test 6 tue le scraper.
+  VSCAN_PROXY_INTERVAL_S: "1"
+  VSCAN_PROXY_INTERVAL_MIN_S: "0.5"
   VSCAN_PROXY_COOLDOWN_BASE_S: "5"
   VSCAN_GLOBAL_FEED_INTERVAL_S: "5"
   VSCAN_CATALOG_FEED_MIN_INTERVAL_S: "5"

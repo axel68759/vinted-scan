@@ -167,9 +167,9 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     Pas `docker kill` : Docker le compte comme un arrêt manuel et n'applique pas la politique
     de redémarrage. Un kill -9 du processus sous tini est un vrai plantage vu de Docker.
     """
-    # Une tranche EN COURS (pending, page > 1) : une tranche finie ne prouverait rien.
-    in_progress = "page > 1 AND state = 'pending'"
-    assert wait_for(lambda: cursor_pages(in_progress), timeout=60), "aucune tranche en cours"
+    # Une tranche EN COURS, assez avancée (page >= 3) : repartir de la page 1 se verrait.
+    in_progress = "page >= 3 AND state = 'pending'"
+    assert wait_for(lambda: cursor_pages(in_progress), timeout=90), "aucune tranche en cours"
     before = cursor_pages(in_progress)
     assert before
     started = container_started_at("scraper")
@@ -199,9 +199,25 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
         lambda: compose("ps", "--format", "{{.Health}}", "scraper").strip() == "healthy",
         timeout=60,
     )
-    after = cursor_pages("state = 'pending'")
-    # Une tranche en cours reprend où elle en était (elle peut aussi avoir fini ou été découpée).
-    regressed = {k: (p, after[k]) for k, p in before.items() if k in after and after[k] < p}
-    assert not regressed, regressed
+    # Le processus relancé reprend au moins une de ces tranches : elle avance (ou se termine)
+    # sans jamais être repassée sous sa page sauvegardée.
+    keys = ", ".join(f"'{k}'" for k in before)
+    lowest: dict[str, int] = dict(before)
+
+    def resumed() -> bool:
+        rows = sql(f"SELECT key, page, state FROM scrape_cursors WHERE key IN ({keys})")
+        progressed = False
+        for line in rows.splitlines():
+            key, page, state = line.split("|")
+            if state == "pending":
+                lowest[key] = min(lowest[key], int(page))
+                progressed |= int(page) > before[key]
+            else:  # done ou split : traitée par le nouveau processus
+                progressed = True
+        return progressed
+
+    assert wait_for(resumed, timeout=120, step=0.5), f"aucune tranche reprise : {before}"
+    regressed = {k: (before[k], low) for k, low in lowest.items() if low < before[k]}
+    assert not regressed, f"tranches reparties en arrière : {regressed}"
     n = item_count()
     assert wait_for(lambda: item_count() > n, timeout=60), "pas de reprise après le kill"
