@@ -14,7 +14,7 @@ import asyncpg
 from vscan.config import Settings
 from vscan.db.repo import upsert_catalogs, upsert_items
 from vscan.logs import SINK, get_logger
-from vscan.scraper.client import Fetcher
+from vscan.scraper.client import Fetcher, FetchResult
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, persist_state
 from vscan.scraper.scheduler import (
@@ -28,6 +28,9 @@ from vscan.stats import compute_market_stats, refresh_market_snapshot
 from vscan.vinted import flatten_catalogs, iter_leaves, search_params
 
 log = get_logger("scheduler")
+
+RETRY_OTHER_PROXY = 3
+RETRYABLE = frozenset({Outcome.RATE_LIMITED, Outcome.FORBIDDEN, Outcome.NET_ERROR})
 SOURCES = {"global_feed": "global_feed", "catalog_feed": "catalog_feed", "backfill": "backfill"}
 
 
@@ -179,7 +182,7 @@ class Engine:
         page_full_new = False
         failed = False
         for page in range(1, max_pages + 1):
-            r = await self.fetcher.items(
+            r = await self._fetch(
                 search_params(page=page, catalog_id=c.catalog_id),
                 kind=c.kind,
                 catalog_id=c.catalog_id,
@@ -232,8 +235,28 @@ class Engine:
             failed=failed,
         )
 
+    async def _fetch(self, params: dict[str, Any], **ctx: Any) -> FetchResult:
+        """Une page, relancée tout de suite sur un AUTRE proxy si celui-ci est bloqué (429/403)
+        ou injoignable, tant qu'un proxy sain jamais essayé pour cette page existe (au plus
+        RETRY_OTHER_PROXY essais).
+
+        Pas de boucle sans backoff : chaque proxy n'est essayé qu'une fois par page (même une
+        erreur réseau, qui ne met le proxy en cooldown qu'au 3e échec) et garde son propre
+        intervalle ; sans autre proxy sain, on rend l'échec et le curseur prend son backoff.
+        """
+        attempts = min(RETRY_OTHER_PROXY, len(self.proxies.slots))
+        tried: set[str] = set()
+        r = await self.fetcher.items(params, **ctx)
+        for attempt in range(2, attempts + 1):
+            tried.add(r.proxy)
+            if r.outcome not in RETRYABLE or self.proxies.healthy_count(exclude=tried) == 0:
+                break
+            log.info("request.retry", component="client", attempt=attempt, after=r.proxy, **ctx)
+            r = await self.fetcher.items(params, exclude=frozenset(tried), **ctx)
+        return r
+
     async def _backfill_page(self, c: Cursor) -> None:
-        r = await self.fetcher.items(
+        r = await self._fetch(
             search_params(
                 page=c.page,
                 catalog_id=c.catalog_id,

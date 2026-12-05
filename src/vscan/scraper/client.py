@@ -7,6 +7,7 @@ cookie est probablement brûlé) ou sur 401 (jeton expiré : une seule nouvelle 
 from __future__ import annotations
 
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -129,11 +130,14 @@ class Fetcher:
         for c in self._clients.values():
             await c.close()
 
-    async def items(self, params: dict[str, Any], **ctx: Any) -> FetchResult:
+    async def items(
+        self, params: dict[str, Any], *, exclude: Collection[str] = (), **ctx: Any
+    ) -> FetchResult:
         """`GET /svc-catalogue/items`. `ctx` (kind, catalog_id…) s'ajoute aux logs ; il ne
-        peut pas écraser les champs mesurés (proxy, status, latency_ms, page…)."""
+        peut pas écraser les champs mesurés (proxy, status, latency_ms, page…). `exclude` :
+        libellés de proxies à ne pas utiliser (déjà essayés pour cette page)."""
         full = {"per_page": self.settings.per_page, "order": "newest_first", **params}
-        slot = await self.pool.acquire()
+        slot = await self.pool.acquire(exclude)
         started = time.perf_counter()
         status: int | None = None
         page: Page | None = None
