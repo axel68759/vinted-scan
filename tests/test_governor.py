@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
@@ -173,6 +174,37 @@ def test_lateness_distinguishes_feeds_and_backfill() -> None:
     assert late(_cursor("bf:1", "backfill", 600, state="done")) == (False, False)
     assert late(_cursor("bf:1", "backfill", 600, state="split")) == (False, False)
     assert late(_cursor("bf:1", "backfill", 0), in_flight=("bf:1",)) == (False, False)
+
+
+async def test_engine_wires_successes_so_isolated_refusals_never_add_up(
+    clean: asyncpg.Pool,
+) -> None:
+    """Revue n° 3 de la PR #17 : dans le moteur, un OK doit remettre à zéro la série de
+    cooldowns d'un proxy. Sinon, des 429 isolés au milieu de milliers d'OK finiraient par
+    arrêter la production."""
+    s = Settings(proxy_interval_min_s=0.4, boost_min_interval_s=0.05)
+    engine = Engine(s, clean, {})
+    gov_ = engine.governor
+    assert gov_ is not None
+    (slot,) = engine.proxies.slots
+
+    def refused_then_cooldown_over() -> None:
+        slot.in_flight = 1
+        engine.proxies.release(slot, Outcome.RATE_LIMITED)
+        slot.cooldown_until = 0.0  # le cooldown se termine
+
+    for _ in range(4):  # 2 refus, un OK, 2 refus : jamais 3 de suite
+        refused_then_cooldown_over()
+        refused_then_cooldown_over()
+        slot.in_flight = 1
+        engine.proxies.release(slot, Outcome.OK)
+        gov_.tick(time.monotonic(), late_feeds=True, late_backfill=True)
+    assert gov_.level == 0, "des refus entrecoupés d'OK ne sont pas un blocage"
+    for _ in range(3):
+        refused_then_cooldown_over()
+    gov_.tick(time.monotonic(), late_feeds=True, late_backfill=True)
+    assert gov_.level == 1, "3 refus de suite sans OK : blocage"
+    await engine.fetcher.close()
 
 
 def test_hard_floor_must_not_exceed_base() -> None:
