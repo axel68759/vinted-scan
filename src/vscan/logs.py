@@ -23,19 +23,34 @@ import structlog
 
 NOTIFY_CHANNEL = "vscan_events"
 _LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
-_CRED_RE = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@", re.IGNORECASE)
+# Tout ce qui précède le dernier « @ » après le schéma (identifiants avec « @ » ou « / » inclus).
+# Peut masquer un « @ » de chemin sans identifiants : on préfère trop masquer que pas assez.
+_CRED_RE = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?:[^\s@]*@)+", re.IGNORECASE)
+_SECRETS: set[str] = set()
 _NOTIFY_MAX = 7000  # limite Postgres : 8000 octets par payload
 
 
+def register_secrets(values: list[str]) -> None:
+    """Valeurs à masquer telles quelles partout (URLs de proxy complètes, mots de passe…)."""
+    _SECRETS.update(v for v in values if len(v) >= 4)
+
+
 def scrub(value: Any) -> Any:
-    """Retire les identifiants de toute URL (`http://user:pass@host` -> `http://***@host`)."""
-    if isinstance(value, str):
-        return _CRED_RE.sub(r"\g<scheme>***@", value)
+    """Retire les identifiants de toute URL (`http://user:pass@host` -> `http://***@host`).
+
+    Les valeurs qui ne sont ni texte, ni conteneur, ni nombre (exceptions, objets) sont
+    converties en texte puis nettoyées : leur `str()` peut contenir une URL de proxy.
+    """
+    if value is None or isinstance(value, bool | int | float):
+        return value
     if isinstance(value, dict):
         return {k: scrub(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
+    if isinstance(value, list | tuple | set):
         return [scrub(v) for v in value]
-    return value
+    text = value if isinstance(value, str) else str(value)
+    for secret in sorted(_SECRETS, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return _CRED_RE.sub(r"\g<scheme>***@", text)
 
 
 def _scrub_processor(
@@ -164,14 +179,13 @@ def setup_logging(level: str = "INFO", *, persist: bool = True) -> None:
         structlog.contextvars.merge_contextvars,
         structlog.processors.add_log_level,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
+        # Les tracebacks sont mis en texte AVANT le nettoyage, pour être nettoyés aussi.
+        structlog.processors.format_exc_info,
         _scrub_processor,
     ]
     if persist:
         processors.append(_sink_processor)
-    processors += [
-        structlog.processors.format_exc_info,
-        structlog.processors.JSONRenderer(default=str),
-    ]
+    processors.append(structlog.processors.JSONRenderer(default=str))
     structlog.configure(
         processors=processors,
         wrapper_class=structlog.make_filtering_bound_logger(lvl),

@@ -26,14 +26,14 @@ test-web:
 	cd web && npm run -s test
 
 lint:
-	$(UV) run ruff check src tests
-	$(UV) run ruff format --check src tests
-	$(UV) run mypy
+	$(UV) run ruff check .
+	$(UV) run ruff format --check .
+	$(UV) run mypy .
 	cd web && npm run -s lint
 
 fmt:
-	$(UV) run ruff check --fix src tests
-	$(UV) run ruff format src tests
+	$(UV) run ruff check --fix .
+	$(UV) run ruff format .
 
 build:
 	cd web && npm run -s build

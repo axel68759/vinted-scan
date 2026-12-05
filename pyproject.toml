@@ -40,6 +40,7 @@ packages = ["src/vscan"]
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+extend-exclude = ["web"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
@@ -51,8 +52,15 @@ ignore = ["S101", "S311", "RUF001", "RUF002", "RUF003"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["src"]
+files = ["src", "tests"]
+exclude = ['^\.venv/', '^web/', '^build/']
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_untyped_decorators = false
+warn_return_any = false
 
 [[tool.mypy.overrides]]
 module = ["curl_cffi.*"]

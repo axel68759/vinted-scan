@@ -111,6 +111,17 @@ def _labels(raw: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
     return brand, size, condition
 
 
+def _safe_item_url(value: Any, item_id: int, web_url: str) -> str:
+    """Lien vers l'annonce : chemin relatif ou URL http(s) seulement (jamais `javascript:`)."""
+    base = web_url.rstrip("/")
+    url = str(value or "")
+    if url.startswith("/") and not url.startswith("//"):
+        return base + url
+    if url.startswith(("https://", "http://")):
+        return url
+    return f"{base}/items/{item_id}"
+
+
 def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> Item | None:
     item_id = _opt_int(raw.get("id"))
     price = money_to_cents(raw.get("price"))
@@ -121,9 +132,7 @@ def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> I
     currency = (
         str(price_obj.get("currency_code") or "EUR") if isinstance(price_obj, dict) else "EUR"
     )
-    url = str(raw.get("url") or f"/items/{item_id}")
-    if url.startswith("/"):
-        url = web_url.rstrip("/") + url
+    url = _safe_item_url(raw.get("url"), item_id, web_url)
     photo = raw.get("photo") or {}
     photo_url: str | None = None
     if isinstance(photo, dict):
@@ -133,6 +142,8 @@ def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> I
                 photo_url = str(t["url"])
                 break
         photo_url = photo_url or (str(photo["url"]) if photo.get("url") else None)
+        if photo_url and not photo_url.startswith(("https://", "http://")):
+            photo_url = None
     user = raw.get("user") or {}
     brand, size, condition = _labels(raw)
     return Item(

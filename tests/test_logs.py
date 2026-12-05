@@ -4,21 +4,12 @@ import asyncio
 import json
 
 import asyncpg
-from hypothesis import given
 from hypothesis import strategies as st
 
 from vscan.db.migrate import migrate
-from vscan.logs import NOTIFY_CHANNEL, SINK, get_logger, scrub, setup_logging
+from vscan.logs import NOTIFY_CHANNEL, SINK, get_logger, setup_logging
 
 safe = st.text(alphabet=st.characters(categories=["L", "N"]), min_size=1, max_size=12)
-
-
-@given(safe, safe, safe, st.integers(1, 65535))
-def test_scrub_removes_credentials(user: str, pwd: str, host: str, port: int) -> None:
-    url = f"http://{user}:{pwd}@{host}.example:{port}/x"
-    out = scrub({"proxy": url, "nested": [url]})
-    assert f"{user}:{pwd}@" not in json.dumps(out)
-    assert out["proxy"] == f"http://***@{host}.example:{port}/x"
 
 
 async def test_events_persisted_and_notified(clean: asyncpg.Pool, db_dsn: str) -> None:

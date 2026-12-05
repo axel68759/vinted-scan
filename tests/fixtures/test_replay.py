@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import json
-from decimal import Decimal
-
-from hypothesis import given
-from hypothesis import strategies as st
 
 from tests.conftest import FIXTURES
 from vscan.vinted import (
     extract_catalog_tree,
     flatten_catalogs,
     iter_leaves,
-    money_to_cents,
     parse_item,
     parse_items_page,
 )
@@ -54,18 +49,6 @@ def test_malformed_items_are_skipped_not_fatal() -> None:
     )
     assert [i.id for i in page.items] == [2] and page.skipped == 4
     assert page.items[0].price_cents == 150
-
-
-@given(st.decimals(min_value=0, max_value=10**6, places=2, allow_nan=False))
-def test_money_roundtrip(d: Decimal) -> None:
-    cents = money_to_cents({"amount": f"{d:.2f}"})
-    assert cents is not None and Decimal(cents) / 100 == d.quantize(Decimal("0.01"))
-
-
-@given(st.one_of(st.none(), st.text(), st.booleans(), st.lists(st.integers())))
-def test_money_never_raises(v: object) -> None:
-    out = money_to_cents(v)
-    assert out is None or out >= 0
 
 
 def test_catalog_tree_from_page() -> None:

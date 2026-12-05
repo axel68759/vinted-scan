@@ -37,6 +37,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
 
+    @app.get("/healthz")
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         await app.state.pool.fetchval("SELECT 1")

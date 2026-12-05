@@ -15,7 +15,7 @@ from vscan import __version__
 from vscan.config import Settings, get_settings
 from vscan.db import connect_pool
 from vscan.db.migrate import migrate
-from vscan.logs import SINK, get_logger, setup_logging
+from vscan.logs import SINK, get_logger, register_secrets, setup_logging
 
 log = get_logger("scraper")
 
@@ -39,6 +39,7 @@ async def heartbeat(pool: asyncpg.Pool, status: dict[str, Any], interval: float 
 
 async def main(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
+    register_secrets([*settings.proxy_list(), settings.database_url.get_secret_value()])
     setup_logging(settings.log_level)
     pool = await connect_pool(settings.database_url.get_secret_value(), max_size=8)
     async with pool.acquire() as conn:
