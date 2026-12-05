@@ -95,7 +95,7 @@ Usage conseillé côté navigateur : charger l'historique (`GET /api/events`), p
 
 ### `GET /api/deals?catalog_id=&brand=&max_ratio=0.6&limit=50`
 
-Annonces vues ces 7 derniers jours sous la médiane de leur groupe (catégorie × marque × état, groupe d'au moins N annonces), triées par écart.
+Annonces vues ces 7 derniers jours sous la médiane de leur groupe (catégorie × marque × état, groupe d'au moins N annonces), triées par écart. Sont exclues les annonces sous un prix plancher (5 €), celles à moins de 10 € de la médiane, et celles dont le titre trahit une demande, un emballage vide ou un lot. Ces seuils sont réglables par `VSCAN_DEALS_*` et ont été mesurés le 2026-12-05 (`docs/experiences.md`).
 
 ```json
 [{"id": 11097245802, "title": "…", "price_cents": 1300, "median_cents": 4000, "ratio": 0.33,

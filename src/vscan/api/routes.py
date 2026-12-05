@@ -382,6 +382,9 @@ async def deals(
         catalog_id=catalog_id,
         brand=brand,
         limit=limit,
+        min_price_cents=s.deals_min_price_cents,
+        min_saving_cents=s.deals_min_saving_cents,
+        exclude_title_regex=s.deals_exclude_title_regex,
     )
     return [{**r, "first_seen_at": _iso(r["first_seen_at"])} for r in rows]
 

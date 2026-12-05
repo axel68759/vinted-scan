@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     stats_window_days: int = 30
     deals_min_group_size: int = 20
     deals_max_ratio: float = 0.6  # prix <= 60 % de la médiane du groupe
+    deals_min_price_cents: int = 500  # 5 € : en dessous, presque rien à gagner
+    deals_min_saving_cents: int = 1000  # au moins 10 € d'écart avec la médiane
+    # Titres exclus (regex Postgres, insensible à la casse) : demandes, emballages vides, lots.
+    deals_exclude_title_regex: str = (
+        r"\m(cherche|recherche|search|looking|suche|zoek|busco|cerco|vide|vides|empty|vazias"
+        r"|leer|boîte|boite|box|étui|etui|case|emballage|packaging|lot|bundle|réserv|reserv"
+        r"|échange|echange|swap|tausch)"
+    )
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000
