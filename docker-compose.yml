@@ -1,0 +1,64 @@
+# Pile de production : postgres + scraper + api/dashboard. Redémarrage automatique.
+# Le dashboard n'écoute que sur ${VSCAN_BIND} (127.0.0.1 par défaut, ou l'IP Tailscale du VPS).
+name: vscan
+
+x-app: &app
+  build: .
+  image: vscan:latest
+  env_file: [.env]
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+  logging:
+    driver: json-file
+    options: { max-size: "50m", max-file: "5" }
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vscan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définir POSTGRES_PASSWORD dans .env}
+      POSTGRES_DB: vscan
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vscan -d vscan"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  scraper:
+    <<: *app
+    command: ["vscan-scraper"]
+    environment:
+      VSCAN_DB_HOST: db
+      VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      VSCAN_DATABASE_URL: ""  # neutralise une ancienne URL restée dans .env
+    healthcheck:
+      test: ["CMD", "python", "-m", "vscan.scraper.health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
+  api:
+    <<: *app
+    command: ["vscan-api"]
+    environment:
+      VSCAN_DB_HOST: db
+      VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      VSCAN_DATABASE_URL: ""  # neutralise une ancienne URL restée dans .env
+      VSCAN_API_HOST: 0.0.0.0
+    ports:
+      - "${VSCAN_BIND:-127.0.0.1}:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  pgdata:
