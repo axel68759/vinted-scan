@@ -1,0 +1,56 @@
+# Surcharge de bout en bout : la pile complète contre le faux Vinted et 3 faux proxies.
+# Aucun accès réseau vers Vinted. Projet compose séparé (-p vscan-e2e) : rien de partagé
+# avec la pile de production (volumes, ports).
+#   make e2e   (ou make e2e-up / make e2e-test / make e2e-down)
+x-e2e: &e2e
+  build: { context: ., target: e2e }
+  image: vscan-e2e:latest
+
+x-scraper-env: &scraper-env
+  VSCAN_DB_HOST: db
+  VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
+  VSCAN_DATABASE_URL: ""
+  VSCAN_VINTED_WEB_URL: http://fake-vinted:8080
+  VSCAN_VINTED_API_URL: http://fake-vinted:8080
+  # Identifiants factices des faux proxies : servent à vérifier qu'ils sont masqués.
+  VSCAN_PROXY_URLS: http://e2e:pw-p1@fake-proxies:9001,http://e2e:pw-p2@fake-proxies:9002,http://e2e:pw-p3@fake-proxies:9003
+  VSCAN_PROXY_INTERVAL_S: "0.1"
+  VSCAN_PROXY_INTERVAL_MIN_S: "0.05"
+  VSCAN_PROXY_COOLDOWN_BASE_S: "5"
+  VSCAN_GLOBAL_FEED_INTERVAL_S: "5"
+  VSCAN_CATALOG_FEED_MIN_INTERVAL_S: "5"
+  VSCAN_STATS_INTERVAL_S: "30"
+  VSCAN_LOG_LEVEL: INFO
+
+services:
+  fake-vinted:
+    <<: *e2e
+    command: ["python", "-m", "tests.fake_vinted.server"]
+    environment: { FAKE_INITIAL: "20000", FAKE_RATE: "20", PORT: "8080" }
+    ports: ["127.0.0.1:18080:8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/__admin/stats', timeout=3)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  fake-proxies:
+    <<: *e2e
+    command: ["python", "-m", "tests.fake_vinted.proxy", "9001:p1", "9002:p2", "9003:p3"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9003), 2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  scraper:
+    <<: *e2e
+    depends_on:
+      db: { condition: service_healthy }
+      fake-vinted: { condition: service_healthy }
+      fake-proxies: { condition: service_healthy }
+    environment: *scraper-env
+
+  api:
+    <<: *e2e
+    ports: !override ["127.0.0.1:18000:8000"]

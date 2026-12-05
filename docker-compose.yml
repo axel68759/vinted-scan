@@ -3,10 +3,15 @@
 name: vscan
 
 x-app: &app
-  build: .
+  build: { context: ., target: app }
   image: vscan:latest
-  env_file: [.env]
+  env_file:
+    - path: .env
+      required: false
   restart: unless-stopped
+  # tini en PID 1 : signaux relayés, zombies récoltés, et un plantage du processus (même
+  # kill -9) est relancé par Docker (un `docker kill` manuel, lui, compte comme un arrêt voulu).
+  init: true
   depends_on:
     db:
       condition: service_healthy

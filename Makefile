@@ -1,10 +1,10 @@
 # Commandes de vérification (à reprendre dans « Vérifier son travail » du CLAUDE.md et dans la CI).
 UV ?= $(shell command -v uv || echo $(HOME)/.local/bin/uv)
 TEST_DB ?= vscan-test-db
-E2E = docker compose -f docker-compose.yml -f docker-compose.e2e.yml -p vscan-e2e
+E2E = POSTGRES_PASSWORD=vscan-e2e docker compose -f docker-compose.yml -f docker-compose.e2e.yml -p vscan-e2e
 export VSCAN_TEST_ADMIN_DSN ?= postgresql://vscan:vscan@localhost:55432/postgres
 
-.PHONY: install test test-py test-web lint fmt build up down e2e e2e-up e2e-down test-db
+.PHONY: install test test-py test-web lint fmt build up down e2e e2e-up e2e-down e2e-test test-db
 
 install:
 	$(UV) sync
@@ -48,7 +48,10 @@ down:
 # Bout en bout : pile complète contre le faux Vinted et les faux proxies, puis Playwright.
 e2e-up:
 	mkdir -p artifacts
-	$(E2E) up -d --build --wait
+	$(E2E) build
+	@start=$$(date +%s); $(E2E) up -d --wait --wait-timeout 120 || exit 1; \
+		echo $$(( $$(date +%s) - start )) > artifacts/e2e-up-seconds; \
+		echo "pile e2e saine en $$(cat artifacts/e2e-up-seconds) s"
 
 e2e-down:
 	$(E2E) logs --no-color > artifacts/e2e-compose.log 2>&1 || true
@@ -56,3 +59,8 @@ e2e-down:
 
 e2e: e2e-up
 	$(UV) run pytest -q -m e2e tests/e2e; status=$$?; $(MAKE) e2e-down; exit $$status
+
+# Le même parcours, mais en laissant la pile e2e ouverte (débogage) : make e2e-up puis
+# make e2e-test, et make e2e-down à la fin.
+e2e-test:
+	$(UV) run pytest -q -m e2e tests/e2e

@@ -11,13 +11,18 @@ COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-# --no-dev en production ; l'image e2e passe UV_EXTRA= pour avoir httpx (faux proxies).
-ARG UV_EXTRA=--no-dev
-RUN uv sync --frozen $UV_EXTRA --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
-RUN uv sync --frozen $UV_EXTRA
+RUN uv sync --frozen --no-dev
 COPY --from=web /web/dist /app/web/dist
 RUN useradd --system --uid 10001 vscan
 USER vscan
 ENV PATH=/app/.venv/bin:$PATH VSCAN_WEB_DIST=/app/web/dist
 CMD ["vscan-api"]
+
+# Image de bout en bout : la même, plus les dépendances de dev et le faux Vinted (tests/).
+FROM app AS e2e
+USER root
+RUN uv sync --frozen
+COPY tests/ tests/
+USER vscan
