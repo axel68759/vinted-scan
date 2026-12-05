@@ -110,7 +110,7 @@ Une entrée par prototypage (skill `prototyper`). Les critères sont écrits **a
 
 Limites de la mesure :
 - faute de seuil T mesuré, B a tourné à 8 req/s par adresse au lieu de T/2 ;
-- A n'a tenu 8 req/s que 90 s, alors que B a duré 180 s ;
+- A n'a été testée à 8 req/s que 90 s, alors que B a duré 180 s ;
 - B a démarré juste après A sur le même /64, donc un compteur cumulé ne peut pas être exclu ;
 - aucun autre /64 n'a été testé, donc une limite par /48, par machine ou par réseau donnerait le même résultat.
 
