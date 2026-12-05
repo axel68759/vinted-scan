@@ -61,6 +61,16 @@ class Settings(BaseSettings):
     stats_window_days: int = 30
     deals_min_group_size: int = 20
     deals_max_ratio: float = 0.6  # prix <= 60 % de la médiane du groupe
+    deals_min_price_cents: int = 500  # 5 € : en dessous, presque rien à gagner
+    deals_min_saving_cents: int = 1000  # au moins 10 € d'écart avec la médiane
+    # Titres exclus (regex Postgres, insensible à la casse, mots entiers) : demandes et
+    # emballages vides (sauf « vide dressing », « vide-poche »). Mesuré sur 84 128 titres :
+    # 30 exclus, dont 5 à 7 à tort (docs/experiences.md).
+    deals_exclude_title_regex: str = (
+        r"\m(je cherche|recherche|looking for|searching|suche|busco|cerco"
+        r"|vide(?!\s*-?\s*(dressing|poche))|vides|empty"
+        r"|vazias|vazio|vacío|vacía|vuoto|vuota|leere|leeres)\M"
+    )
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000

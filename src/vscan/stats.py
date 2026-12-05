@@ -164,6 +164,9 @@ WHERE i.first_seen_at > now() - make_interval(days => $1::int)
   AND i.price_cents <= m.median_cents * $3::float8
   AND {SUBTREE4}
   AND ($5::text IS NULL OR lower(i.brand) = lower($5))
+  AND i.price_cents >= $7::bigint
+  AND m.median_cents - i.price_cents >= $8::bigint
+  AND ($9::text IS NULL OR NOT (i.title ~* $9::text))
 ORDER BY ratio ASC, i.first_seen_at DESC
 LIMIT $6
 """.replace("{SUBTREE4}", subtree_filter("$4"))
@@ -178,6 +181,26 @@ async def find_deals(
     catalog_id: int | None = None,
     brand: str | None = None,
     limit: int = 50,
+    min_price_cents: int = 0,
+    min_saving_cents: int = 0,
+    exclude_title_regex: str | None = None,
 ) -> list[dict[str, Any]]:
-    rows = await conn.fetch(DEALS_SQL, days, min_group, max_ratio, catalog_id, brand, limit)
+    """Annonces sous `max_ratio` × la médiane de leur groupe (catégorie × marque × état).
+
+    Filtres mesurés sur données réelles (docs/experiences.md, 2026-12-05) : sans prix plancher
+    ni économie minimale, le haut de la liste est fait d'annonces à 1-2 € dans des groupes à
+    médiane de 5-7 € ; les demandes (« je cherche… ») et emballages vides passent aussi.
+    """
+    rows = await conn.fetch(
+        DEALS_SQL,
+        days,
+        min_group,
+        max_ratio,
+        catalog_id,
+        brand,
+        limit,
+        min_price_cents,
+        min_saving_cents,
+        exclude_title_regex or None,
+    )
     return [dict(r) for r in rows]
