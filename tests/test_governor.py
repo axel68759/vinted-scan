@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
 
 from tests.fake_vinted.harness import fake_vinted
 from tests.test_engine import settings_for
+from vscan.config import Settings
 from vscan.logs import setup_logging
 from vscan.scraper.engine import Engine
 from vscan.scraper.governor import HALTED, RateGovernor
+from vscan.scraper.proxies import Outcome, ProxyPool
+from vscan.scraper.scheduler import Cursor, Scheduler
 
 
 def gov(**kw: float) -> RateGovernor:
-    base: dict[str, float] = dict(
+    base: dict[str, float] = dict(  # proxies=1 par défaut
         base_floor=1.0, hard_floor=0.25, step=0.1, threshold=3, window_s=300, grace_s=60
     )
     base.update(kw)
@@ -77,6 +81,74 @@ def test_second_block_halts_and_in_flight_refusals_do_not_count() -> None:
     assert g.level == HALTED, "l'arrêt est définitif jusqu'à intervention"
 
 
+def test_one_struggling_proxy_among_healthy_ones_does_not_escalate() -> None:
+    """Revue PR #17 : un seul proxy en difficulté parmi trois ne doit pas faire escalader."""
+    g = gov(proxies=3)
+    for t in (1, 2, 3, 4, 5):
+        g.record_refusal(t, "p1")
+    g.tick(6, late_feeds=True, late_backfill=True)
+    assert g.level == 0
+    g.record_refusal(7, "p2")  # la moitié des proxies (2 sur 3) est touchée : blocage
+    assert g.tick(8, late_feeds=True, late_backfill=True) is True
+    assert g.level == 1
+
+
+def test_a_burst_of_in_flight_refusals_on_one_proxy_counts_once() -> None:
+    """Revue PR #17 : 3 requêtes en vol refusées en rafale = une seule entrée en cooldown."""
+    pool = ProxyPool.from_settings(Settings())
+    (slot,) = pool.slots
+    seen: list[str] = []
+    pool.on_refusal = seen.append
+    slot.in_flight = 3
+    for _ in range(3):
+        pool.release(slot, Outcome.RATE_LIMITED)
+    assert seen == [slot.label]
+    slot.cooldown_until = 0.0  # cooldown fini : un nouveau refus compte de nouveau
+    slot.in_flight = 1
+    pool.release(slot, Outcome.FORBIDDEN)
+    assert seen == [slot.label, slot.label]
+    slot.in_flight = 1
+    pool.release(slot, Outcome.HTTP_ERROR)
+    assert len(seen) == 2, "seuls les 429/403 comptent"
+
+
+def _cursor(key: str, kind: str, late_s: float, state: str = "pending") -> Cursor:
+    return Cursor(
+        key=key,
+        kind=kind,
+        catalog_id=1,
+        state=state,
+        next_run_at=datetime.now(UTC) - timedelta(seconds=late_s),
+    )
+
+
+def test_lateness_distinguishes_feeds_and_backfill() -> None:
+    """Revue PR #17 : définition du retard (grâce, curseurs en vol, backoff, tranches faites)."""
+    sch = Scheduler(Settings(), None)  # type: ignore[arg-type]
+
+    def late(*cursors: Cursor, in_flight: tuple[str, ...] = ()) -> tuple[bool, bool]:
+        sch.cursors = {c.key: c for c in cursors}
+        sch.in_flight = set(in_flight)
+        return sch.lateness(120)
+
+    assert late() == (False, False)
+    assert late(_cursor("feed:1", "catalog_feed", 60)) == (False, False), "dans la grâce"
+    assert late(_cursor("feed:1", "catalog_feed", 300)) == (True, False)
+    assert late(_cursor("global", "global_feed", 300)) == (True, False)
+    assert late(_cursor("feed:1", "catalog_feed", 300), in_flight=("feed:1",)) == (
+        False,
+        False,
+    ), "un curseur en cours de traitement n'est pas en retard"
+    assert late(_cursor("feed:1", "catalog_feed", -600)) == (False, False), (
+        "un curseur en backoff (prévu plus tard) n'est pas en retard"
+    )
+    assert late(_cursor("bf:1", "backfill", 0)) == (False, True)
+    assert late(_cursor("bf:1", "backfill", -60)) == (False, False), "tranche pas encore due"
+    assert late(_cursor("bf:1", "backfill", 600, state="done")) == (False, False)
+    assert late(_cursor("bf:1", "backfill", 600, state="split")) == (False, False)
+    assert late(_cursor("bf:1", "backfill", 0), in_flight=("bf:1",)) == (False, False)
+
+
 def test_hard_floor_must_not_exceed_base() -> None:
     with pytest.raises(ValueError):
         gov(hard_floor=2.0)
@@ -112,7 +184,9 @@ async def test_engine_speeds_up_then_backs_off_then_halts_and_stays_halted(
                 _until(lambda: all(sl.interval_min_s < 0.2 for sl in engine.proxies.slots)), 20
             )
             # Premier blocage : niveau 1 en base, plancher remis au rythme sage.
-            h.admin("/__admin/fail", proxy="*", status=429, seconds=1)
+            # 4 s de refus : plusieurs entrées en cooldown (0,2 à 0,5 s chacune) sur les 2 proxies,
+            # donc au moins les 3 du seuil même si peu de tâches sont dues.
+            h.admin("/__admin/fail", proxy="*", status=429, seconds=4)
             await asyncio.wait_for(_until(lambda: engine.governor.level == 1), 20)
             await asyncio.wait_for(_until_level(clean, 1), 10)
             h.admin("/__admin/clear")

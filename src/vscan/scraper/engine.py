@@ -46,6 +46,7 @@ class Engine:
         self.meter = TrafficMeter(settings.proxy_budget_bytes, settings.proxy_traffic_overhead)
         self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter)
         self._budget_logged = False
+        self._saved_level = 0
         self.governor: RateGovernor | None = None
         if settings.boost_min_interval_s > 0:
             self.governor = RateGovernor(
@@ -55,9 +56,10 @@ class Engine:
                 threshold=settings.block_threshold,
                 window_s=settings.block_window_s,
                 grace_s=settings.block_grace_s,
+                proxies=len(self.proxies.slots),
             )
             gov = self.governor
-            self.proxies.on_refusal = lambda: gov.record_refusal(time.monotonic())
+            self.proxies.on_refusal = lambda label: gov.record_refusal(time.monotonic(), label)
 
             def gate() -> None:
                 if gov.halted:
@@ -90,7 +92,7 @@ class Engine:
         await self.meter.load(self.db)
         if self.governor is not None:
             level = await self.db.fetchval("SELECT level FROM rate_control WHERE id = 1")
-            self.governor.level = min(int(level or 0), HALTED)
+            self.governor.level = self._saved_level = min(int(level or 0), HALTED)
         delay = 10.0
         while not self._stopped():
             try:
@@ -169,7 +171,7 @@ class Engine:
             return
         try:
             await self.refresh_catalogs()
-        except BudgetExhausted:
+        except (BudgetExhausted, ScrapingHalted):
             return
         created = await self.scheduler.ensure_cursors(await self.leaves())
         if created:
@@ -374,14 +376,25 @@ class Engine:
     async def _regulate(self) -> None:
         """Un tick du régulateur : niveau d'escalade, puis plancher des proxies."""
         gov = self.governor
-        if gov is None or gov.halted:
+        if gov is None or (gov.halted and gov.level == self._saved_level):
             return
-        late_feeds, late_backfill = self.scheduler.lateness(self.settings.boost_overdue_grace_s)
-        changed = gov.tick(time.monotonic(), late_feeds=late_feeds, late_backfill=late_backfill)
-        for slot in self.proxies.slots:
-            slot.interval_min_s = gov.floor
-            slot.interval_s = max(slot.interval_s, gov.floor)
-        if changed:
+        if not gov.halted:
+            late_feeds, late_backfill = self.scheduler.lateness(self.settings.boost_overdue_grace_s)
+            changed = gov.tick(time.monotonic(), late_feeds=late_feeds, late_backfill=late_backfill)
+            for slot in self.proxies.slots:
+                slot.interval_min_s = gov.floor
+                slot.interval_s = max(slot.interval_s, gov.floor)
+            if changed and gov.halted:
+                log.error("rate.level", component="regulator", level=gov.level, action="arrêt")
+            elif changed:
+                log.warning(
+                    "rate.level",
+                    component="regulator",
+                    level=gov.level,
+                    action="le rattrapage des anciennes annonces ne fait plus accélérer",
+                )
+        if gov.level != self._saved_level:
+            # Réessayé à chaque tick tant que l'écriture n'a pas réussi.
             await self.db.execute(
                 """
                 INSERT INTO rate_control (id, level) VALUES (1, $1)
@@ -389,15 +402,7 @@ class Engine:
                 """,
                 gov.level,
             )
-            if gov.halted:
-                log.error("rate.level", component="regulator", level=gov.level, action="arrêt")
-            else:
-                log.warning(
-                    "rate.level",
-                    component="regulator",
-                    level=gov.level,
-                    action="le rattrapage des anciennes annonces ne fait plus accélérer",
-                )
+            self._saved_level = gov.level
 
     async def _flush(self) -> None:
         await self.meter.save(self.db)

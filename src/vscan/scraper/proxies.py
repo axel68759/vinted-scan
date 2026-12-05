@@ -136,8 +136,9 @@ class ProxyPool:
         self.slots = slots
         self._lock = asyncio.Lock()
         self._changed = asyncio.Event()
-        # Appelé à chaque refus (429/403), pour le régulateur de débit.
-        self.on_refusal: Callable[[], None] | None = None
+        # Appelé (avec le libellé du proxy) quand un refus 429/403 fait ENTRER un proxy en
+        # cooldown : les refus des requêtes déjà en vol sur ce proxy ne comptent qu'une fois.
+        self.on_refusal: Callable[[str], None] | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ProxyPool:
@@ -187,9 +188,11 @@ class ProxyPool:
 
     def release(self, slot: ProxySlot, outcome: Outcome) -> float:
         slot.in_flight = max(0, slot.in_flight - 1)
+        was_cooling = slot.in_cooldown()
         cooldown = slot.record(outcome)
-        if self.on_refusal is not None and outcome in (Outcome.RATE_LIMITED, Outcome.FORBIDDEN):
-            self.on_refusal()
+        refused = outcome in (Outcome.RATE_LIMITED, Outcome.FORBIDDEN)
+        if self.on_refusal is not None and refused and cooldown and not was_cooling:
+            self.on_refusal(slot.label)
         self._changed.set()
         return cooldown
 

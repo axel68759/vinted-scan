@@ -64,12 +64,16 @@ VSCAN_WORKERS_PER_PROXY=3          # sinon un seul worker plafonne vers 3 à 5 r
 puis `docker compose up -d scraper`.
 
 - **Accélération** : toutes les 30 s (`VSCAN_BOOST_TICK_S`), s'il y a du retard, le plancher de l'intervalle par proxy baisse de 10 % (`VSCAN_BOOST_STEP`), sans descendre sous la limite dure. Sans retard, il remonte vers `VSCAN_PROXY_INTERVAL_MIN_S` (1 s). Une catégorie est en retard quand son passage prévu a plus de 120 s de retard (`VSCAN_BOOST_OVERDUE_GRACE_S`). Le débit réel reste limité par ce que le planificateur a à faire, et chaque 429 fait toujours ralentir le proxy.
-- **Escalade sur blocage** (au moins 3 refus 429/403 en 5 min : `VSCAN_BLOCK_THRESHOLD`, `VSCAN_BLOCK_WINDOW_S`) :
+- **Escalade sur blocage**. Un blocage, c'est au moins 3 entrées de proxy en cooldown sur refus 429/403 en 5 min (`VSCAN_BLOCK_THRESHOLD`, `VSCAN_BLOCK_WINDOW_S`), touchant au moins la moitié des proxies. Une rafale de refus sur des requêtes déjà en vol ne compte qu'une fois, et un seul proxy en difficulté parmi des proxies sains ne fait pas escalader. Avec un seul proxy (le VPS en direct), il faut donc environ 90 s de refus répétés (cooldowns de 30 puis 60 s). Les niveaux :
   - niveau 0 : le rattrapage des anciennes annonces compte comme du retard, et fait donc accélérer ;
   - niveau 1, après un premier blocage : il ne compte plus, et seules les nouveautés font accélérer ;
   - niveau 2, après un second blocage : **le scraper s'arrête** (événement `rate.halted`, état `halted_blocked` dans le statut). Le processus reste en vie, et le dashboard reste consultable.
   
   Chaque escalade remet le rythme à 1 s. Les refus des 60 s qui suivent (requêtes déjà en vol) ne comptent pas. Les changements de niveau apparaissent dans les logs (`rate.level`).
+- **Limites** :
+  - le niveau n'est réévalué qu'à chaque tick, donc l'arrêt peut arriver jusqu'à 30 s après le second blocage ;
+  - un bannissement qui se traduit par des erreurs réseau, et non par des 429/403, ne compte pas comme blocage ;
+  - mettre `VSCAN_BOOST_MIN_INTERVAL_S=0` désactive le régulateur, donc aussi l'arrêt, sans remettre le niveau à zéro.
 - **Le niveau est gardé en base** (`rate_control`) : un redémarrage ne le remet pas à zéro. Pour repartir de zéro :
   ```sh
   docker compose exec db psql -U vscan -d vscan -c "UPDATE rate_control SET level = 0"
