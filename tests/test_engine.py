@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 
 import asyncpg
 
@@ -9,7 +10,9 @@ from tests.fake_vinted.harness import fake_vinted
 from vscan.config import Settings
 from vscan.logs import SINK, setup_logging
 from vscan.scraper.engine import Engine
+from vscan.scraper.proxies import Outcome
 from vscan.scraper.scheduler import Scheduler
+from vscan.vinted import search_params
 
 
 def settings_for(url: str, proxies: list[str], **kw: object) -> Settings:
@@ -125,7 +128,7 @@ async def test_blocked_proxy_page_is_retried_on_a_healthy_one(clean: asyncpg.Poo
         h.admin("/__admin/fail", proxy="p1", status=429, seconds=60)
         # Le prochain proxy servi est p1 (bloqué) : on le force en tête de file.
         p1, p2 = engine.proxies.slots
-        p2.next_at = p1.next_at + 10
+        p2.next_at = p1.next_at + 0.5
         g = engine.scheduler.cursors["global"]
         await engine._feed(g)
         assert g.failures == 0 and g.last_run_at is not None, "flux en échec malgré p2 sain"
@@ -133,19 +136,42 @@ async def test_blocked_proxy_page_is_retried_on_a_healthy_one(clean: asyncpg.Poo
         await engine.fetcher.close()
 
 
-async def test_no_retry_when_every_proxy_is_blocked(clean: asyncpg.Pool) -> None:
-    """Sans proxy sain, pas de relance immédiate : l'échec est rendu et le curseur prend son
-    backoff (jamais de boucle sans backoff)."""
+async def test_no_retry_when_no_other_proxy_is_healthy(clean: asyncpg.Pool) -> None:
+    """Sans autre proxy sain, pas de relance immédiate : l'échec est rendu et le curseur prend
+    son backoff (jamais de boucle sans backoff)."""
+    setup_logging("WARNING", persist=False)
+    async with fake_vinted(("p1", "p2", "p3"), initial=3000) as h:
+        s = settings_for(h.url, list(h.proxies.values()), backfill_enabled=False)
+        engine = Engine(s, clean, {})
+        await engine.bootstrap()
+        h.admin("/__admin/fail", proxy="*", status=429, seconds=60)
+        p1, p2, p3 = engine.proxies.slots
+        p2.cooldown_until = p3.cooldown_until = time.monotonic() + 60
+        g = engine.scheduler.cursors["global"]
+        before = p1.requests_total
+        # Une relance attendrait la fin d'un cooldown de 60 s : le délai la ferait échouer.
+        await asyncio.wait_for(engine._feed(g), 10)
+        assert g.failures == 1
+        assert p1.requests_total - before == 1
+        await engine.fetcher.close()
+
+
+async def test_unreachable_proxy_is_not_retried_for_the_same_page(clean: asyncpg.Pool) -> None:
+    """Une erreur réseau ne met pas tout de suite le proxy en cooldown : la relance doit quand
+    même partir sur un autre proxy, pas revenir sur celui qui vient d'échouer (revue PR #12)."""
     setup_logging("WARNING", persist=False)
     async with fake_vinted(("p1", "p2"), initial=3000) as h:
         s = settings_for(h.url, list(h.proxies.values()), backfill_enabled=False)
         engine = Engine(s, clean, {})
         await engine.bootstrap()
-        h.admin("/__admin/fail", proxy="*", status=429, seconds=60)
-        before = sum(sl.requests_total for sl in engine.proxies.slots)
-        g = engine.scheduler.cursors["global"]
-        await engine._feed(g)
-        after = sum(sl.requests_total for sl in engine.proxies.slots)
-        assert g.failures == 1
-        assert after - before == 2  # un essai, puis une relance sur l'autre proxy, puis stop
+        p1, p2 = engine.proxies.slots
+        p1.url = "http://user:pass@127.0.0.1:1"  # rien n'écoute : connexion refusée
+        p1.session_generation += 1
+        # p1 redevient disponible (intervalle 0,02 s) bien avant p2 : sans exclusion, la
+        # relance repartirait sur p1.
+        p2.next_at = time.monotonic() + 1.0
+        before = p1.requests_total
+        r = await engine._fetch(search_params(page=1), kind="global_feed")
+        assert r.outcome is Outcome.OK and r.proxy == p2.label
+        assert p1.requests_total - before == 1
         await engine.fetcher.close()

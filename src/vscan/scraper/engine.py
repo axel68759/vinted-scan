@@ -237,19 +237,22 @@ class Engine:
 
     async def _fetch(self, params: dict[str, Any], **ctx: Any) -> FetchResult:
         """Une page, relancée tout de suite sur un AUTRE proxy si celui-ci est bloqué (429/403)
-        ou injoignable, tant qu'un proxy sain existe (au plus RETRY_OTHER_PROXY essais).
+        ou injoignable, tant qu'un proxy sain jamais essayé pour cette page existe (au plus
+        RETRY_OTHER_PROXY essais).
 
-        Pas de boucle sans backoff : le proxy fautif est en cooldown (le pool ne le rend plus)
-        et chaque proxy garde son propre intervalle ; sans proxy sain, on rend l'échec et le
-        curseur prend son backoff (retry_delay).
+        Pas de boucle sans backoff : chaque proxy n'est essayé qu'une fois par page (même une
+        erreur réseau, qui ne met le proxy en cooldown qu'au 3e échec) et garde son propre
+        intervalle ; sans autre proxy sain, on rend l'échec et le curseur prend son backoff.
         """
         attempts = min(RETRY_OTHER_PROXY, len(self.proxies.slots))
+        tried: set[str] = set()
         r = await self.fetcher.items(params, **ctx)
         for attempt in range(2, attempts + 1):
-            if r.outcome not in RETRYABLE or self.proxies.healthy_count() == 0:
+            tried.add(r.proxy)
+            if r.outcome not in RETRYABLE or self.proxies.healthy_count(exclude=tried) == 0:
                 break
             log.info("request.retry", component="client", attempt=attempt, after=r.proxy, **ctx)
-            r = await self.fetcher.items(params, **ctx)
+            r = await self.fetcher.items(params, exclude=frozenset(tried), **ctx)
         return r
 
     async def _backfill_page(self, c: Cursor) -> None:

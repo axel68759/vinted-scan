@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import hashlib
 import time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -154,16 +155,19 @@ class ProxyPool:
         ]
         return cls(slots)
 
-    def healthy_count(self, now: float | None = None) -> int:
+    def healthy_count(self, now: float | None = None, exclude: Collection[str] = ()) -> int:
+        """Proxies hors cooldown, sans compter ceux dont le libellé est dans `exclude`."""
         now = time.monotonic() if now is None else now
-        return sum(1 for s in self.slots if not s.in_cooldown(now))
+        return sum(1 for s in self.slots if s.label not in exclude and not s.in_cooldown(now))
 
-    async def acquire(self) -> ProxySlot:
-        """Attend le proxy disponible le plus tôt et le réserve (son prochain créneau avance)."""
+    async def acquire(self, exclude: Collection[str] = ()) -> ProxySlot:
+        """Attend le proxy disponible le plus tôt et le réserve (son prochain créneau avance).
+        Les libellés de `exclude` sont écartés, sauf s'ils couvrent tout le pool."""
+        candidates = [s for s in self.slots if s.label not in exclude] or self.slots
         while True:
             async with self._lock:
                 now = time.monotonic()
-                slot = min(self.slots, key=lambda s: (s.available_at(), s.in_flight))
+                slot = min(candidates, key=lambda s: (s.available_at(), s.in_flight))
                 wait = slot.available_at() - now
                 if wait <= 0:
                     slot.next_at = now + slot.interval_s
