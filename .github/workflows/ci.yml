@@ -13,11 +13,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # À adapter au projet : les mêmes commandes que la section
-      # « Vérifier son travail » du CLAUDE.md (tests, lint, build).
-      - name: Commandes de vérification
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - name: Dépendances
+        run: uv sync --frozen && (cd web && npm ci)
+      - name: Lint et types
         run: |
-          echo "À remplir : ajouter ici les commandes de vérification du projet."
+          uv run ruff check . && uv run ruff format --check .
+          uv run mypy .
+          cd web && npx eslint . && npx tsc --noEmit
+      - name: Tests Python (Postgres de test démarré par la fixture, via docker)
+        run: uv run pytest -q
+      - name: Tests web et build
+        run: cd web && npm test && npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen && uv run playwright install --with-deps chromium
+      - name: Pile complète contre le faux Vinted (sans réseau vers Vinted), puis navigateur
+        run: make e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e, path: artifacts/ }
 
   secrets:
     runs-on: ubuntu-latest
