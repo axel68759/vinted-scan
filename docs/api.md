@@ -42,10 +42,12 @@ Les événements récents, du plus récent au plus ancien. `level` est le niveau
 - `request.ok`, `request.blocked`, `request.failed` ;
 - `proxy.cooldown` ;
 - `session.new`, `session.expired` ;
-- `feed.done` (champs `kind`, `catalog_id`, `pages`, `new`, `updated`, `interval_s`) ;
-- `backfill.page`, `backfill.split`, `backfill.done` ;
-- `catalogs.refresh` ;
-- `stats.done` ;
+- `catalogs.fetch`, `catalogs.refresh`, `catalogs.refresh_failed` ;
+- `scheduler.ready`, `scheduler.cursors_added`, `scheduler.cursors_removed` ;
+- `feed.done` (champs `kind`, `catalog_id`, `pages`, `new`, `updated`, `interval_s`, `failed`) ;
+- `backfill.page`, `backfill.split`, `backfill.done`, `backfill.cycle` ;
+- `engine.start`, `task.crash`, `background.failed`, `retention.purge` ;
+- `stats.done` (PR API et stats) ;
 - `scraper.start`, `scraper.stop`, `scraper.crash`.
 
 ### `GET /api/events/stream` (Server-Sent Events)

@@ -16,6 +16,9 @@ class UpsertResult:
     new_ids: list[int]
     updated: int
     price_changed: int
+    # Annonces déjà connues mais sans catégorie, qui en reçoivent une avec ce lot (vues
+    # d'abord par le flux global) : « nouvelles » du point de vue d'un flux de catégorie.
+    attributed: int = 0
 
     @property
     def new(self) -> int:
@@ -66,7 +69,7 @@ async def upsert_items(
     for it in items:
         uniq[it.id] = it
     if not uniq:
-        return UpsertResult([], 0, 0)
+        return UpsertResult([], 0, 0, 0)
     rows = sorted(uniq.values(), key=lambda r: r.id)
     # Sous-lots : un verrou consultatif par annonce, la table des verrous est partagée.
     results: list[UpsertResult] = []
@@ -82,6 +85,7 @@ async def upsert_items(
         new_ids=[i for r in results for i in r.new_ids],
         updated=sum(r.updated for r in results),
         price_changed=sum(r.price_changed for r in results),
+        attributed=sum(r.attributed for r in results),
     )
 
 
@@ -100,12 +104,13 @@ async def _upsert(
         await conn.execute(
             "SELECT pg_advisory_xact_lock(id) FROM unnest($1::bigint[]) AS id ORDER BY id", ids
         )
-        prev = {
-            r["id"]: r["price_cents"]
-            for r in await conn.fetch(
-                "SELECT id, price_cents FROM items WHERE id = ANY($1::bigint[])", ids
-            )
-        }
+        rows_prev = await conn.fetch(
+            "SELECT id, price_cents, catalog_id FROM items WHERE id = ANY($1::bigint[])", ids
+        )
+        prev = {r["id"]: r["price_cents"] for r in rows_prev}
+        attributed = (
+            sum(1 for r in rows_prev if r["catalog_id"] is None) if catalog_id is not None else 0
+        )
         await conn.execute(
             _UPSERT_SQL,
             ids,
@@ -139,7 +144,10 @@ async def _upsert(
                 [h[1] for h in history],
             )
     return UpsertResult(
-        new_ids=new_ids, updated=len(rows) - len(new_ids), price_changed=len(changed)
+        new_ids=new_ids,
+        updated=len(rows) - len(new_ids),
+        price_changed=len(changed),
+        attributed=attributed,
     )
 
 

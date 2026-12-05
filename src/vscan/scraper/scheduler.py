@@ -24,6 +24,9 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 
 from vscan.config import Settings
+from vscan.logs import get_logger
+
+log = get_logger("scheduler")
 
 # Bandes de prix initiales du rattrapage (centimes, borne haute exclue, None = sans borne).
 BANDS: list[tuple[int, int | None]] = [
@@ -36,9 +39,13 @@ BANDS: list[tuple[int, int | None]] = [
 ]
 GLOBAL_KEY = "global"
 TARGET_NEW_PER_POLL = 40
+# Une tâche sur N revient au rattrapage même si des nouveautés sont dues : sinon, proxies
+# saturés = rattrapage arrêté sans bruit.
+BACKFILL_SHARE = 5
 FEED_DEFAULT_INTERVAL_S = 900.0
 FEED_MAX_INTERVAL_S = 6 * 3600.0
 RETRY_DELAY_S = 60.0
+RETRY_MAX_S = 3600.0
 
 
 def split_range(
@@ -55,6 +62,12 @@ def split_range(
         return None
     mid = lo + (hi - lo) // 2
     return (lo, mid), (mid, hi)
+
+
+def retry_delay(failures: int) -> float:
+    """60 s, 120 s, 240 s… plafonné à 1 h : une erreur persistante ne coûte pas une requête
+    par minute pour toujours."""
+    return float(min(RETRY_MAX_S, RETRY_DELAY_S * 2 ** max(0, failures - 1)))
 
 
 def feed_key(catalog_id: int) -> str:
@@ -99,6 +112,7 @@ class Cursor:
     items_seen: int = 0
     runs: int = 0
     cycle: int = 0
+    failures: int = 0  # échecs consécutifs (mémoire seulement) : backoff par curseur
 
 
 _COLUMNS = (
@@ -114,6 +128,7 @@ class Scheduler:
         self.cursors: dict[str, Cursor] = {}
         self.in_flight: set[str] = set()
         self._wake = asyncio.Event()
+        self._picks = 0
 
     # --- chargement et création -------------------------------------------------------
 
@@ -122,8 +137,20 @@ class Scheduler:
         self.cursors = {r["key"]: Cursor(**dict(r)) for r in rows}
 
     async def ensure_cursors(self, leaves: list[int]) -> int:
-        """Crée les curseurs manquants (flux global, nouveautés et rattrapage par feuille)."""
+        """Crée les curseurs manquants (flux global, nouveautés et rattrapage par feuille) et
+        retire ceux des catégories qui ne sont plus des feuilles de l'arbre."""
         now = datetime.now(UTC)
+        keep = set(leaves)
+        gone = [
+            k
+            for k, c in self.cursors.items()
+            if c.catalog_id is not None and c.catalog_id not in keep and k not in self.in_flight
+        ]
+        if gone and leaves:
+            await self.db.execute("DELETE FROM scrape_cursors WHERE key = ANY($1::text[])", gone)
+            for k in gone:
+                del self.cursors[k]
+            log.info("scheduler.cursors_removed", removed=len(gone))
         new: list[Cursor] = []
         if GLOBAL_KEY not in self.cursors:
             new.append(Cursor(GLOBAL_KEY, "global_feed", None, next_run_at=now))
@@ -214,7 +241,6 @@ class Scheduler:
             )
             for lo, hi in halves
         ]
-        parent.state = "split"
         async with self.db.acquire() as conn, conn.transaction():
             await conn.executemany(
                 """
@@ -236,9 +262,16 @@ class Scheduler:
                 ],
             )
             await conn.execute(
-                "UPDATE scrape_cursors SET state = 'split', updated_at = now() WHERE key = $1",
+                "UPDATE scrape_cursors SET state = 'split', runs = $2, last_run_at = $3,"
+                " items_seen = $4, last_new = $5, updated_at = now() WHERE key = $1",
                 parent.key,
+                parent.runs,
+                parent.last_run_at,
+                parent.items_seen,
+                parent.last_new,
             )
+        # Seulement après la transaction : un échec laisse le parent « pending », à refaire.
+        parent.state = "split"
         for c in children:
             self.cursors[c.key] = c
         return children
@@ -253,8 +286,10 @@ class Scheduler:
         g = self.cursors.get(GLOBAL_KEY)
         if g is not None and self._due(g, now):
             return g
+        self._picks += 1
         feeds = [c for c in self.cursors.values() if c.kind == "catalog_feed" and self._due(c, now)]
-        if feeds:
+        backfill_turn = self._picks % BACKFILL_SHARE == 0
+        if feeds and not backfill_turn:
             return min(feeds, key=lambda c: c.next_run_at)
         backfill = [
             c
@@ -264,6 +299,8 @@ class Scheduler:
         if backfill:
             # Finir d'abord les tranches entamées, puis les plus profondes (déjà découpées).
             return min(backfill, key=lambda c: (c.page == 1, -c.depth, c.next_run_at, c.key))
+        if feeds:  # tour du rattrapage mais rien à rattraper
+            return min(feeds, key=lambda c: c.next_run_at)
         return None
 
     def earliest(self) -> datetime | None:
@@ -302,10 +339,18 @@ class Scheduler:
         if last and datetime.now(UTC) - last < timedelta(seconds=self.settings.backfill_cycle_s):
             return False
         cycle = max(c.cycle for c in bf) + 1
+        now = datetime.now(UTC)
+        # Une seule instruction : un arrêt brutal ne laisse pas la moitié des tranches en arrière.
+        await self.db.execute(
+            "UPDATE scrape_cursors SET state = 'pending', page = 1, cycle = $1, next_run_at = $2,"
+            " updated_at = now() WHERE kind = 'backfill' AND state = 'done'",
+            cycle,
+            now,
+        )
         for c in bf:
             if c.state == "done":
-                c.state, c.page, c.cycle, c.next_run_at = "pending", 1, cycle, datetime.now(UTC)
-                await self.save(c)
+                c.state, c.page, c.cycle, c.next_run_at = "pending", 1, cycle, now
+        log.info("backfill.cycle", cycle=cycle, cursors=sum(1 for c in bf if c.state == "pending"))
         self._wake.set()
         return True
 

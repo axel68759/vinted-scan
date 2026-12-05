@@ -19,10 +19,10 @@ from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, persist_state
 from vscan.scraper.scheduler import (
     GLOBAL_KEY,
-    RETRY_DELAY_S,
     Cursor,
     Scheduler,
     next_interval,
+    retry_delay,
 )
 from vscan.vinted import flatten_catalogs, iter_leaves, search_params
 
@@ -141,7 +141,10 @@ class Engine:
                 await self.execute(cursor)
             except Exception as exc:  # jamais de crash du worker : on replanifie plus tard
                 log.error("task.crash", key=cursor.key, error=repr(exc)[:300], worker=idx)
-                cursor.next_run_at = datetime.now(UTC) + timedelta(seconds=RETRY_DELAY_S)
+                cursor.failures += 1
+                cursor.next_run_at = datetime.now(UTC) + timedelta(
+                    seconds=retry_delay(cursor.failures)
+                )
                 with contextlib.suppress(Exception):
                     await self.scheduler.save(cursor)
             finally:
@@ -154,11 +157,12 @@ class Engine:
         elif c.kind == "backfill":
             await self._backfill_page(c)
 
-    async def _store(self, c: Cursor, proxy: str, items: list[Any]) -> tuple[int, int]:
+    async def _store(self, c: Cursor, proxy: str, items: list[Any]) -> tuple[int, int, int]:
+        """Rend (nouvelles, mises à jour, nouvellement rattachées à la catégorie)."""
         res = await upsert_items(self.db, items, source=SOURCES[c.kind], catalog_id=c.catalog_id)
         self.metrics.record_items(proxy, res.new, res.updated)
         self.items_new += res.new
-        return res.new, res.updated
+        return res.new, res.updated, res.attributed
 
     async def _feed(self, c: Cursor) -> None:
         now = datetime.now(UTC)
@@ -182,25 +186,29 @@ class Engine:
                 failed = True
                 break
             pages += 1
-            new, updated = await self._store(c, r.proxy, r.page.items)
-            new_total += new
-            updated_total += updated
-            page_full_new = bool(r.page.items) and new == len(r.page.items)
+            new, updated, attributed = await self._store(c, r.proxy, r.page.items)
+            # « Nouveau pour ce flux » : jamais vu, ou vu seulement par le flux global (sans
+            # catégorie). Sinon le flux global, plus rapide, ferait s'arrêter ce flux à la page 1.
+            fresh = new + attributed
+            new_total += fresh
+            updated_total += updated - attributed
+            page_full_new = bool(r.page.items) and fresh == len(r.page.items)
             # On s'arrête dès qu'on retombe sur des annonces connues ou en fin de résultats.
             if not page_full_new or len(r.page.items) < self.settings.per_page // 2:
                 break
         c.runs += 1
         if failed and pages == 0:
-            c.next_run_at = datetime.now(UTC) + timedelta(seconds=RETRY_DELAY_S)
+            c.failures += 1
+            c.next_run_at = datetime.now(UTC) + timedelta(seconds=retry_delay(c.failures))
         else:
+            first = c.last_run_at is None  # premier passage réussi : tout est nouveau, normal
+            c.failures = 0
             c.last_run_at = now
             c.last_new = new_total
             c.items_seen += new_total
             if is_global:
                 c.interval_s = self.settings.global_feed_interval_s
             else:
-                # La première fois, tout est nouveau : ce n'est pas un signal de trou.
-                first = c.runs == 1
                 c.interval_s = next_interval(
                     c.interval_s,
                     new_total,
@@ -235,10 +243,12 @@ class Engine:
         )
         c.runs += 1
         if r.outcome is not Outcome.OK or r.page is None:
-            c.next_run_at = datetime.now(UTC) + timedelta(seconds=RETRY_DELAY_S)
+            c.failures += 1
+            c.next_run_at = datetime.now(UTC) + timedelta(seconds=retry_delay(c.failures))
             await self.scheduler.save(c)
             return
-        new, updated = await self._store(c, r.proxy, r.page.items)
+        c.failures = 0
+        new, updated, _ = await self._store(c, r.proxy, r.page.items)
         c.last_run_at = datetime.now(UTC)
         c.items_seen += new
         c.last_new = new
