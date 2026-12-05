@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # À adapter au projet : les mêmes commandes que la section
+      # « Vérifier son travail » du CLAUDE.md (tests, lint, build).
+      - name: Commandes de vérification
+        run: |
+          echo "À remplir : ajouter ici les commandes de vérification du projet."
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  regles-intactes:
+    # Une PR ne modifie pas ce qui la juge. Quand Axel modifie lui-même
+    # ces fichiers, il merge avec son droit de contournement.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Les fichiers de règles ne changent pas dans une PR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changes=$(git diff --name-only "$BASE_SHA"...HEAD -- WORKFLOW.md CLAUDE.md .claude/)
+          if [ -n "$changes" ]; then
+            echo "Cette PR modifie des fichiers de règles :"
+            echo "$changes"
+            exit 1
+          fi
