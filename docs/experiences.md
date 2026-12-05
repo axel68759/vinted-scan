@@ -72,13 +72,17 @@ Une entrée par prototypage (skill `prototyper`). Les critères sont écrits **a
   | A : ratio seul (réglage d'origine) | 1 264 | 21 | — |
   | B : A + prix ≥ 5 € + économie ≥ 10 € | 193 | 1 | — |
   | C1 : B + regex par préfixe (`\m(lot\|box\|reserv…)`) | 187 | 0 | 2 864, en grande majorité à tort |
-  | **C2 : B + regex en mots entiers (retenue)** | 193 | 1 | 33, dont environ 4 à tort |
+  | **C2 : B + regex en mots entiers (retenue)** | 193 | 1 | 30, dont 5 à 7 à tort |
 
   En tête de A, on trouve des annonces à 1 € dans des groupes à médiane de 6-7 €, « Je cherche cette veste », « Boîte lunettes » ou « Embalagens vazias ». **Le gain vient de B** (prix plancher et économie minimale), et il ne doit rien aux mots surveillés.
 
   C1 (relevé en relecture de la PR #9) excluait des lots, des « lotion », « boxer », « Box bimbi » (parc pour bébé en italien), et des marques entières (Reserved, Lotto, Bundle). Sur les 6 affaires qu'il retirait par rapport à B, 4 étaient des parcs pour bébé légitimes. Écarté.
 
-  C2 ne garde que des mots entiers sans ambiguïté : demandes (« je cherche », « recherche », « looking for »…) et emballages vides (« vide », « empty », « vazio », « vuoto », « leere »…). « leer » (cuir en néerlandais) et « zoek » en ont été retirés après l'échantillon. Les exclusions à tort restantes sont « sous vide », « battery empty », « vide poche » et « astuccio vuoto ». Sur ces données, C2 ne change pas les 193 affaires : c'est un filet pour les demandes et les emballages vides qui atteindront des groupes assez grands sur 30 jours.
+  C2 ne garde que des mots entiers sans ambiguïté : demandes (« je cherche », « recherche », « looking for »…) et emballages vides (« vide », « empty », « vazio », « vuoto », « leere »…), sauf « vide dressing » et « vide-poche », expressions courantes sur Vinted. « leer » (cuir en néerlandais) et « zoek » en ont été retirés après échantillonnage.
+
+  Sur les 30 titres exclus, les exclusions à tort sont « sous vide », « battery empty », « astuccio vuoto », « Caja vacía para guardar cosas » et « boîtes métalliques vides », plus deux cas discutables (boîtes à bijoux vides). Cela fait 5 à 7, soit **17 à 23 %, à la limite du seuil de maintien ci-dessous**. Le seuil n'a pas été relevé après coup : c'est à revoir lors de la remesure sur 7 jours.
+
+  Sur ces données, C2 ne change pas les 193 affaires. C'est un filet pour les demandes et les emballages vides qui atteindront des groupes assez grands sur 30 jours. Une première version comptait « 33 titres, dont environ 4 à tort » : c'était sous-estimé, relevé en relecture.
 - Variations testées : un groupe ≥ 30 ou ≥ 50 réduit le volume (808 et 516 avec le ratio à 0,6) sans retirer les annonces à 1 €. Un ratio à 0,4 ou 0,5 ne les retire pas non plus. Le problème vient du prix absolu, pas du ratio.
 - Retenue : **B + C2**, avec ces réglages par défaut : `VSCAN_DEALS_MIN_PRICE_CENTS=500`, `VSCAN_DEALS_MIN_SAVING_CENTS=1000`, `VSCAN_DEALS_EXCLUDE_TITLE_REGEX`. Le ratio (0,6) et la taille de groupe (20) ne changent pas.
 - Limites connues :

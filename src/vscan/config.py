@@ -64,9 +64,11 @@ class Settings(BaseSettings):
     deals_min_price_cents: int = 500  # 5 € : en dessous, presque rien à gagner
     deals_min_saving_cents: int = 1000  # au moins 10 € d'écart avec la médiane
     # Titres exclus (regex Postgres, insensible à la casse, mots entiers) : demandes et
-    # emballages vides. Mesuré : 33 titres exclus sur 84 128, dont environ 4 à tort.
+    # emballages vides (sauf « vide dressing », « vide-poche »). Mesuré sur 84 128 titres :
+    # 30 exclus, dont 5 à 7 à tort (docs/experiences.md).
     deals_exclude_title_regex: str = (
-        r"\m(je cherche|recherche|looking for|searching|suche|busco|cerco|vide|vides|empty"
+        r"\m(je cherche|recherche|looking for|searching|suche|busco|cerco"
+        r"|vide(?!\s*-?\s*(dressing|poche))|vides|empty"
         r"|vazias|vazio|vacío|vacía|vuoto|vuota|leere|leeres)\M"
     )
 
