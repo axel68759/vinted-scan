@@ -200,3 +200,56 @@ async def test_sse_catch_up_beyond_500_and_last_event_id(seeded: asyncpg.Pool, d
     finally:
         server.should_exit = True
         thread.join(5)
+
+
+async def test_sse_recovers_events_whose_notify_was_lost(seeded: asyncpg.Pool, db_dsn: str) -> None:
+    """Un NOTIFY perdu (listener en reconnexion) : le trou d'ids est relu depuis la base."""
+    s = Settings(database_url=SecretStr(db_dsn), web_dist="/nonexistent")
+    port = free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(s), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:  # noqa: ASYNC110  (serveur dans un autre thread)
+        await asyncio.sleep(0.05)
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as c:
+            got: list[str] = []
+
+            async def read() -> None:
+                async with c.stream("GET", "/api/events/stream") as r:
+                    event = None
+                    async for line in r.aiter_lines():
+                        if line.startswith("event: "):
+                            event = line[7:]
+                        elif line.startswith("data: ") and event == "log":
+                            got.append(json.loads(line[6:])["event"])
+                            if len(got) == 2:
+                                return
+
+            reader = asyncio.create_task(read())
+            await asyncio.sleep(0.5)
+            # Écrit sans NOTIFY (comme pendant une coupure du listener)…
+            await seeded.execute(
+                "INSERT INTO scrape_events (ts, level, component, event, data)"
+                " VALUES (now(), 'info', 'client', 'silent', '{}')"
+            )
+            # … puis un événement normal, notifié.
+            await write_events(
+                seeded,
+                [
+                    {
+                        "ts": datetime.now(UTC),
+                        "level": "info",
+                        "component": "client",
+                        "event": "loud",
+                        "data": {},
+                    }
+                ],
+            )
+            await asyncio.wait_for(reader, 5)
+            assert got == ["silent", "loud"]
+    finally:
+        server.should_exit = True
+        thread.join(5)

@@ -195,23 +195,30 @@ async def events_stream(
     if last_id is None and last_event_id and last_event_id.isascii() and last_event_id.isdigit():
         last_id = int(last_event_id[:19])
 
+    async def catch_up(after: int) -> AsyncIterator[tuple[int, str]]:
+        """Tout ce qui suit `after` en base, par pages de 500, jusqu'au bout."""
+        while True:
+            rows = await db.fetch(
+                "SELECT id, ts, level, component, event, data FROM scrape_events"
+                " WHERE id > $1 ORDER BY id LIMIT 500",
+                after,
+            )
+            for r in rows:
+                after = r["id"]
+                yield after, json.dumps(event_row(r), default=str)
+            if len(rows) < 500:
+                return
+
     async def gen() -> AsyncIterator[str]:
         async with broadcaster.subscribe() as q:
-            # Rattrapage de ce qui a été manqué (abonné AVANT la lecture : rien ne se perd).
-            sent = last_id or 0
-            if last_id is not None:
-                # Par pages de 500, jusqu'au bout : rien entre last_id et l'abonnement ne se perd.
-                while True:
-                    rows = await db.fetch(
-                        "SELECT id, ts, level, component, event, data FROM scrape_events"
-                        " WHERE id > $1 ORDER BY id LIMIT 500",
-                        sent,
-                    )
-                    for r in rows:
-                        sent = max(sent, r["id"])
-                        yield sse("log", json.dumps(event_row(r), default=str), r["id"])
-                    if len(rows) < 500:
-                        break
+            # Abonné AVANT la lecture de la base : rien ne tombe entre les deux.
+            if last_id is None:
+                sent = int(await db.fetchval("SELECT coalesce(max(id), 0) FROM scrape_events"))
+            else:
+                sent = last_id
+                async for ev_id, data in catch_up(sent):
+                    sent = ev_id
+                    yield sse("log", data, ev_id)
             yield sse("ping", "{}")
             while True:
                 if await request.is_disconnected():
@@ -219,6 +226,10 @@ async def events_stream(
                 try:
                     payload = await asyncio.wait_for(q.get(), timeout=PING_S)
                 except TimeoutError:
+                    # Filet : des NOTIFY perdus (listener reconnecté) sont relus depuis la base.
+                    async for ev_id, data in catch_up(sent):
+                        sent = ev_id
+                        yield sse("log", data, ev_id)
                     yield sse("ping", "{}")
                     continue
                 try:
@@ -227,6 +238,14 @@ async def events_stream(
                     continue
                 if ev_id <= sent:
                     continue  # déjà envoyé par le rattrapage
+                if ev_id > sent + 1:
+                    # Trou dans les ids : on relit la base (un trou peut aussi venir d'un
+                    # rollback, la requête ne rend alors rien de plus).
+                    async for gap_id, data in catch_up(sent):
+                        if gap_id >= ev_id:
+                            break
+                        sent = gap_id
+                        yield sse("log", data, gap_id)
                 sent = ev_id
                 yield sse("log", payload, ev_id)
 
