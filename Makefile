@@ -48,6 +48,8 @@ down:
 # Bout en bout : pile complète contre le faux Vinted et les faux proxies, puis Playwright.
 e2e-up:
 	mkdir -p artifacts
+	@# Repart d'une pile vide : un run interrompu laisserait sa base (et fausserait le test 3).
+	$(E2E) down -v --remove-orphans
 	$(E2E) build
 	@start=$$(date +%s); $(E2E) up -d --wait --wait-timeout 120 || exit 1; \
 		echo $$(( $$(date +%s) - start )) > artifacts/e2e-up-seconds; \

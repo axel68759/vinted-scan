@@ -167,9 +167,13 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     Pas `docker kill` : Docker le compte comme un arrêt manuel et n'applique pas la politique
     de redémarrage. Un kill -9 du processus sous tini est un vrai plantage vu de Docker.
     """
-    assert wait_for(lambda: cursor_pages("page > 1"), timeout=60), "aucune tranche avancée"
-    before = cursor_pages("page > 1 AND state = 'pending'")
+    # Une tranche EN COURS (pending, page > 1) : une tranche finie ne prouverait rien.
+    in_progress = "page > 1 AND state = 'pending'"
+    assert wait_for(lambda: cursor_pages(in_progress), timeout=60), "aucune tranche en cours"
+    before = cursor_pages(in_progress)
+    assert before
     started = container_started_at("scraper")
+    killed_at = sql("SELECT now()")
     # Le conteneur s'arrête avec le scraper et emporte ce `exec` : 137 (SIGKILL) est attendu.
     killed = subprocess.run(
         [*COMPOSE, "exec", "-T", "scraper", "python", "-c", KILL_SCRAPER],
@@ -183,8 +187,17 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     assert wait_for(lambda: container_started_at("scraper") > started, timeout=60), (
         "le scraper n'a pas redémarré"
     )
+    # Le NOUVEAU processus bat : heartbeat démarré après le kill (l'ancien a moins de 90 s
+    # et suffirait à rendre le conteneur « healthy »).
     assert wait_for(
-        lambda: "healthy" in compose("ps", "--format", "{{.Health}}", "scraper"), timeout=60
+        lambda: (
+            sql(f"SELECT started_at > '{killed_at}'::timestamptz FROM scraper_heartbeat") == "t"
+        ),
+        timeout=60,
+    ), "pas de heartbeat du scraper relancé"
+    assert wait_for(
+        lambda: compose("ps", "--format", "{{.Health}}", "scraper").strip() == "healthy",
+        timeout=60,
     )
     after = cursor_pages("state = 'pending'")
     # Une tranche en cours reprend où elle en était (elle peut aussi avoir fini ou été découpée).

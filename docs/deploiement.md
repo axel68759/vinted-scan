@@ -28,11 +28,12 @@ docker compose ps                 # db, scraper, api : healthy en moins de 60 s
 curl -fsS http://<VSCAN_BIND>:8000/healthz
 ```
 
-Les trois services ont `restart: unless-stopped` et tini en PID 1. Un plantage est donc relancé, et le scraper reprend ses curseurs (vérifié par `make e2e`, test 6). Un `docker compose stop` reste un arrêt voulu.
+Les trois services ont `restart: unless-stopped` ; scraper et api ont aussi tini en PID 1. Un plantage est donc relancé, et le scraper reprend ses curseurs (vérifié par `make e2e`, test 6). Un `docker compose stop` reste un arrêt voulu.
 
 ## Accès au dashboard
 
 - **Tailscale** (recommandé) : avec `VSCAN_BIND` réglé sur l'IP Tailscale, ouvrir `http://<ip-tailscale>:8000` depuis un appareil du tailnet.
+  Au démarrage du VPS, Docker doit trouver l'IP Tailscale déjà présente, sinon la publication du port échoue et l'API ne démarre pas. Pour garantir l'ordre : `systemctl edit docker`, puis ajouter `[Unit]`, `After=tailscaled.service` et `Wants=tailscaled.service`. Autre solution : garder `VSCAN_BIND=127.0.0.1` et exposer le port au tailnet avec `tailscale serve --bg 8000`.
 - **Tunnel SSH** : avec `VSCAN_BIND=127.0.0.1`, lancer `ssh -N -L 8000:127.0.0.1:8000 <vps>`, puis ouvrir `http://localhost:8000`.
 
 Le dashboard n'a pas d'authentification : il ne doit jamais être lié à `0.0.0.0` ni à l'IP publique.
@@ -40,7 +41,7 @@ Le dashboard n'a pas d'authentification : il ne doit jamais être lié à `0.0.0
 ## Suivre le scraper
 
 - Dans le dashboard : page Live (flux SSE, filtres par niveau et par composant).
-- En ligne de commande : `docker compose logs -f scraper | jq -c '{ts: .timestamp, event, component, proxy}'`.
+- En ligne de commande : `docker compose logs -f --no-log-prefix scraper | jq -c '{ts: .timestamp, event, component, proxy}'`.
 
 ## Mise à jour
 
@@ -48,7 +49,7 @@ Le dashboard n'a pas d'authentification : il ne doit jamais être lié à `0.0.0
 git pull && docker compose up -d --build
 ```
 
-Les migrations SQL s'appliquent au démarrage (verrou consultatif : pas de course entre scraper et API).
+Le scraper applique les migrations SQL à son démarrage, sous un verrou consultatif (deux scrapers lancés en même temps ne les appliquent pas deux fois). L'API n'en applique pas ; sur une base neuve, ses pages de données répondent en erreur tant que le scraper n'a pas démarré.
 
 ## Sauvegarde
 
