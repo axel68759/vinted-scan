@@ -35,6 +35,7 @@ services:
     environment:
       VSCAN_DB_HOST: db
       VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      VSCAN_DATABASE_URL: ""  # neutralise une ancienne URL restée dans .env
     healthcheck:
       test: ["CMD", "python", "-m", "vscan.scraper.health"]
       interval: 15s
@@ -48,6 +49,7 @@ services:
     environment:
       VSCAN_DB_HOST: db
       VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      VSCAN_DATABASE_URL: ""  # neutralise une ancienne URL restée dans .env
       VSCAN_API_HOST: 0.0.0.0
     ports:
       - "${VSCAN_BIND:-127.0.0.1}:8000:8000"

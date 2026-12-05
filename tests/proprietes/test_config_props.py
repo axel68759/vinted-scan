@@ -15,3 +15,8 @@ def test_dsn_roundtrips_any_password(pwd: str) -> None:
     parts = urlsplit(s.dsn())
     assert parts.hostname == "db" and parts.port == 5432
     assert unquote(parts.password or "") == pwd and parts.path == "/vscan"
+
+
+def test_empty_database_url_falls_back_to_parts() -> None:
+    s = Settings(database_url=SecretStr(""), db_host="db", db_password=SecretStr("x/y"))
+    assert s.dsn() == "postgresql://vscan:x%2Fy@db:5432/vscan"

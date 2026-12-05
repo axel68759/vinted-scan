@@ -84,3 +84,23 @@ def test_bad_ids_and_prices_lose_one_item_not_the_page() -> None:
     assert [i.id for i in page.items] == [8] and page.skipped == 3
     # Sans champ `business`, on ne sait pas : None (ne pas écraser une valeur connue).
     assert page.items[0].seller_business is None
+
+
+def test_absurd_values_are_rejected_fast() -> None:
+    import time
+
+    t = time.perf_counter()
+    page = parse_items_page(
+        {
+            "items": [
+                {"id": 1, "title": "a", "price": {"amount": "1e999999"}},
+                {"id": 2, "title": "b", "price": {"amount": "9e999990"}},
+                {"id": "9" * 5000, "title": "c", "price": {"amount": "1"}},
+                {"id": 4, "title": "d", "price": {"amount": "12.345"}},
+                {"id": 5, "title": "e", "price": 7},
+                {"id": 6, "title": "f", "price": float("inf")},
+            ]
+        }
+    )
+    assert time.perf_counter() - t < 0.5
+    assert [(i.id, i.price_cents) for i in page.items] == [(4, 1235), (5, 700)]

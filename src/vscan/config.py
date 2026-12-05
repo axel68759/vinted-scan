@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     def dsn(self) -> str:
-        if self.database_url is not None:
+        if self.database_url is not None and self.database_url.get_secret_value():
             return self.database_url.get_secret_value()
         user = quote(self.db_user, safe="")
         pwd = quote(self.db_password.get_secret_value(), safe="")

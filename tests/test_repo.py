@@ -71,3 +71,8 @@ async def test_huge_price_fits(clean: asyncpg.Pool) -> None:
     r = await upsert_items(clean, [item(1, price=2_500_000_000)], source="feed")
     assert r.new == 1
     assert await clean.fetchval("SELECT price_cents FROM items WHERE id = 1") == 2_500_000_000
+
+
+async def test_large_batch_is_chunked(clean: asyncpg.Pool) -> None:
+    r = await upsert_items(clean, [item(i) for i in range(1, 1001)], source="feed")
+    assert r.new == 1000 and await clean.fetchval("SELECT count(*) FROM items") == 1000

@@ -22,6 +22,8 @@ class UpsertResult:
         return len(self.new_ids)
 
 
+_CHUNK = 200
+
 _UPSERT_SQL = """
 INSERT INTO items AS i (
     id, title, price_cents, total_price_cents, currency, brand, size, condition, catalog_id,
@@ -66,11 +68,21 @@ async def upsert_items(
     if not uniq:
         return UpsertResult([], 0, 0)
     rows = sorted(uniq.values(), key=lambda r: r.id)
-    ids = [r.id for r in rows]
-    if isinstance(conn, asyncpg.Pool):
-        async with conn.acquire() as c:
-            return await _upsert(c, rows, ids, source, catalog_id)
-    return await _upsert(conn, rows, ids, source, catalog_id)
+    # Sous-lots : un verrou consultatif par annonce, la table des verrous est partagée.
+    results: list[UpsertResult] = []
+    for start in range(0, len(rows), _CHUNK):
+        chunk = rows[start : start + _CHUNK]
+        ids = [r.id for r in chunk]
+        if isinstance(conn, asyncpg.Pool):
+            async with conn.acquire() as c:
+                results.append(await _upsert(c, chunk, ids, source, catalog_id))
+        else:
+            results.append(await _upsert(conn, chunk, ids, source, catalog_id))
+    return UpsertResult(
+        new_ids=[i for r in results for i in r.new_ids],
+        updated=sum(r.updated for r in results),
+        price_changed=sum(r.price_changed for r in results),
+    )
 
 
 async def _upsert(

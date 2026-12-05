@@ -7,10 +7,10 @@ une annonce mal formée est ignorée (et comptée), jamais fatale.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
@@ -58,19 +58,35 @@ class Catalog:
         return not self.children
 
 
+_AMOUNT_RE = re.compile(r"^\s*(\d{1,12})(?:[.,](\d{1,6}))?\s*$")
+
+
 def money_to_cents(value: Any) -> int | None:
-    """`{"amount": "13.00"}`, `"13.0"` ou `13` -> 1300. None si illisible."""
+    """`{"amount": "13.00"}`, `"13.0"` ou `13` -> 1300. None si illisible ou démesuré.
+
+    Le texte est validé par une regex AVANT toute conversion : pas de `Decimal("1e999999")`
+    (exception ou calcul de plusieurs secondes) sur une donnée venue de Vinted.
+    """
     if isinstance(value, dict):
         value = value.get("amount")
     if value is None or isinstance(value, bool):
         return None
-    try:
-        dec = Decimal(str(value))
-    except (InvalidOperation, ValueError):
+    if isinstance(value, int):
+        cents = value * 100 if 0 <= value <= MAX_PRICE_CENTS // 100 else None
+        return cents
+    if isinstance(value, float):
+        if not math.isfinite(value) or not 0 <= value <= MAX_PRICE_CENTS / 100:
+            return None
+        value = f"{value:.2f}"
+    if not isinstance(value, str):
         return None
-    if not dec.is_finite() or dec < 0:
+    m = _AMOUNT_RE.match(value)
+    if m is None:
         return None
-    cents = int((dec * 100).to_integral_value())
+    cents = int(m.group(1)) * 100 + int(((m.group(2) or "") + "00")[:2])
+    frac = m.group(2) or ""
+    if len(frac) > 2 and int(frac[2]) >= 5:  # arrondi au centime le plus proche
+        cents += 1
     return cents if cents <= MAX_PRICE_CENTS else None
 
 
@@ -82,7 +98,7 @@ def _opt_int(value: Any) -> int | None:
     """Entier positif ou nul tenant dans un bigint, sinon None (`"²"`, `-1`, `True`…)."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, str) and value.isascii() and value.isdigit():
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdigit():
         value = int(value)
     if isinstance(value, int) and 0 <= value <= _INT_MAX:
         return value

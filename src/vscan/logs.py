@@ -118,19 +118,24 @@ class EventSink:
                 )
 
 
+def _clean_text(text: str) -> str:
+    # Ni caractère nul ni surrogate isolé : `jsonb` refuserait tout le lot.
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def _jsonable(value: Any) -> Any:
-    """Valeur acceptée par `jsonb` : pas de caractère nul, pas de NaN ni d'infini."""
+    """Valeur acceptée par `jsonb` : texte propre, pas de NaN ni d'infini."""
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return _clean_text(value)
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, dict):
-        return {str(k).replace("\x00", ""): _jsonable(v) for k, v in value.items()}
+        return {_clean_text(str(k)): _jsonable(v) for k, v in value.items()}
     if isinstance(value, list | tuple | set):
         return [_jsonable(v) for v in value]
-    return str(value).replace("\x00", "")
+    return _clean_text(str(value))
 
 
 def to_jsonb_text(data: Any) -> str:

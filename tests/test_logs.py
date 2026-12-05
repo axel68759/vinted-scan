@@ -67,3 +67,23 @@ async def test_sink_survives_nan_nul_and_db_errors(clean: asyncpg.Pool) -> None:
     )
     row = await clean.fetchrow("SELECT data FROM scrape_events WHERE event = 'weird'")
     assert row is not None and json.loads(row["data"]) == {"x": "nan", "s": "ab"}
+
+
+async def test_sink_survives_lone_surrogates(clean: asyncpg.Pool) -> None:
+    import datetime as dt
+
+    from vscan.logs import write_events
+
+    await write_events(
+        clean,
+        [
+            {
+                "ts": dt.datetime.now(dt.UTC),
+                "level": "info",
+                "component": "t",
+                "event": "sur",
+                "data": {"s": "a\ud800b", "\udfffk": 1},
+            }
+        ],
+    )
+    assert await clean.fetchval("SELECT count(*) FROM scrape_events WHERE event = 'sur'") == 1
