@@ -362,6 +362,22 @@ class Scheduler:
 
     # --- résumé pour le heartbeat et le dashboard ---------------------------------------
 
+    def lateness(self, grace_s: float, now: datetime | None = None) -> tuple[bool, bool]:
+        """(nouveautés en retard de plus de grace_s, rattrapage des anciennes annonces à faire)."""
+        now = now or datetime.now(UTC)
+        late_before = now - timedelta(seconds=grace_s)
+        late_feeds = late_backfill = False
+        for c in self.cursors.values():
+            if c.key in self.in_flight:
+                continue
+            if c.kind in ("global_feed", "catalog_feed"):
+                late_feeds = late_feeds or c.next_run_at < late_before
+            elif c.kind == "backfill" and c.state == "pending":
+                late_backfill = late_backfill or c.next_run_at <= now
+            if late_feeds and late_backfill:
+                break
+        return late_feeds, late_backfill
+
     def summary(self) -> dict[str, int]:
         now = datetime.now(UTC)
         out = {
