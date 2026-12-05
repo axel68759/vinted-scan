@@ -47,11 +47,13 @@ async def compute_market_stats(pool: asyncpg.Pool, window_days: int) -> int:
 def subtree_filter(param: str, column: str = "i.catalog_id") -> str:
     """Filtre SQL « la catégorie `param` ou une de ses sous-catégories » (NULL : pas de filtre)."""
     # Fragments constants (placeholders $n et noms de colonnes) : les valeurs restent paramétrées.
-    return f"""({param}::int IS NULL OR {column} IN (
+    # `= ANY(ARRAY(...))` et non `IN (sous-requête)` : sous un OR, Postgres garde alors
+    # l'index sur la colonne (l'ensemble est calculé une fois) au lieu d'un parcours complet.
+    return f"""({param}::int IS NULL OR {column} = ANY(ARRAY(
         WITH RECURSIVE sub(id) AS (
             SELECT {param}::int
             UNION SELECT c.id FROM catalogs c JOIN sub ON c.parent_id = sub.id
-        ) SELECT id FROM sub))"""  # noqa: S608
+        ) SELECT id FROM sub)))"""  # noqa: S608
 
 
 async def market_overview(
@@ -67,7 +69,7 @@ async def market_overview(
         base AS (
             SELECT i.* FROM items i
             WHERE i.first_seen_at > now() - make_interval(days => $1) AND i.price_cents > 0
-              AND ($2::int IS NULL OR i.catalog_id IN (SELECT id FROM sub))
+              AND ($2::int IS NULL OR i.catalog_id = ANY(ARRAY(SELECT id FROM sub)))
         )
     """
     top_catalogs = await conn.fetch(

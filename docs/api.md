@@ -52,7 +52,17 @@ Les événements récents, du plus récent au plus ancien. `level` est le niveau
 
 ### `GET /api/events/stream` (Server-Sent Events)
 
-Chaque nouvel événement arrive en `event: log` avec `data:` = le même objet que ci-dessus. Un `event: ping` est envoyé toutes les 15 s. Le paramètre `?last_id=` rejoue ce qui a été manqué.
+Chaque nouvel événement arrive en `event: log`, avec `id:` = son id et `data:` = le même objet que ci-dessus.
+
+Un `event: ping` est envoyé à l'ouverture, puis après 15 s sans événement. Il porte lui aussi un `id:` : celui du dernier événement envoyé.
+
+Reprise :
+- `?last_id=N` rejoue tout ce qui suit N (sans plafond), puis passe au direct ;
+- l'en-tête `Last-Event-ID`, renvoyé automatiquement par `EventSource` à chaque reconnexion, est prioritaire sur `?last_id=` ;
+- sans aucun des deux, le flux part de maintenant ;
+- le serveur relit la base s'il voit un trou dans les ids, et à chaque ping : un NOTIFY perdu ne fait donc pas perdre de ligne.
+
+Usage conseillé côté navigateur : charger l'historique (`GET /api/events`), puis ouvrir `EventSource('/api/events/stream?last_id=<plus grand id reçu>')`.
 
 ### `GET /api/proxies`
 

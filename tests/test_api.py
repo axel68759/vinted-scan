@@ -190,10 +190,15 @@ async def test_sse_catch_up_beyond_500_and_last_event_id(seeded: asyncpg.Pool, d
                     else {"headers": {"Last-Event-ID": str(start)}}
                 )
                 async with c.stream("GET", "/api/events/stream", **kw) as r:  # type: ignore[arg-type]
+                    last_seen_id = None
                     async for line in r.aiter_lines():
                         if line.startswith("id: "):
-                            ids.append(int(line[4:]))
+                            last_seen_id = int(line[4:])
+                        elif line == "event: log" and last_seen_id is not None:
+                            ids.append(last_seen_id)
                         elif line.startswith("event: ping"):
+                            # Le ping porte l'id de reprise : le dernier envoyé.
+                            assert last_seen_id == ids[-1]
                             break
                 assert len(ids) == 1200, how
                 assert ids == sorted(set(ids)) and ids[0] > start
@@ -253,3 +258,20 @@ async def test_sse_recovers_events_whose_notify_was_lost(seeded: asyncpg.Pool, d
     finally:
         server.should_exit = True
         thread.join(5)
+
+
+async def test_catalog_filter_can_use_an_index(seeded: asyncpg.Pool) -> None:
+    """Le filtre de sous-arbre ne doit pas forcer un parcours complet de `items`."""
+    from vscan.stats import subtree_filter
+
+    async with seeded.acquire() as conn:
+        await conn.execute("SET enable_seqscan = off")
+        plan = "\n".join(
+            r[0]
+            for r in await conn.fetch(
+                f"EXPLAIN SELECT id FROM items i WHERE {subtree_filter('$1')}",
+                1,
+            )
+        )
+        await conn.execute("RESET enable_seqscan")
+    assert "Seq Scan on items" not in plan, plan

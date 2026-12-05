@@ -192,7 +192,9 @@ async def events_stream(
     broadcaster: Broadcaster = request.app.state.broadcaster
     db = _db(request)
     # Reconnexion automatique du navigateur : il renvoie le dernier id dans Last-Event-ID.
-    if last_id is None and last_event_id and last_event_id.isascii() and last_event_id.isdigit():
+    # Il passe avant `?last_id=` : EventSource se reconnecte sur la même URL, le paramètre
+    # initial ferait rejouer tout ce qui a déjà été reçu.
+    if last_event_id and last_event_id.isascii() and last_event_id.isdigit():
         last_id = int(last_event_id[:19])
 
     async def catch_up(after: int) -> AsyncIterator[tuple[int, str]]:
@@ -219,7 +221,8 @@ async def events_stream(
                 async for ev_id, data in catch_up(sent):
                     sent = ev_id
                     yield sse("log", data, ev_id)
-            yield sse("ping", "{}")
+            # Avec un id : un client qui n'a encore reçu aucune ligne reprend d'ici s'il est coupé.
+            yield sse("ping", "{}", sent)
             while True:
                 if await request.is_disconnected():
                     return
