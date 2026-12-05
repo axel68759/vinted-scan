@@ -4,7 +4,8 @@ Reproduit les formats observés (docs/vinted-api.md) :
 - `GET /` pose le cookie `access_token_web` ;
 - `GET /catalog` renvoie une page avec l'arbre des catégories dans les données Next.js ;
 - `GET /svc-catalogue/items` : pagination plafonnée à 960 résultats, page > 10 -> 400,
-  filtres `catalog_ids`, `price_from`, `price_to` (bornes incluses, en euros).
+  filtres `attribute_ids[catalog]`, `price_from`, `price_to` (bornes incluses, en euros).
+  Comme le vrai, `catalog_ids` est ignoré.
 
 Des annonces apparaissent en continu (`FAKE_RATE` par seconde). Les pannes se pilotent par
 `POST /__admin/fail` (par proxy, identifié par l'en-tête `X-Fake-Proxy` du faux proxy).
@@ -205,7 +206,7 @@ def create_app(fake: Fake | None = None) -> FastAPI:
         try:
             page = int(q.get("page", "1"))
             per_page = min(int(q.get("per_page", "96")), 96)
-            cats = {int(c) for c in q.get("catalog_ids", "").split(",") if c}
+            cats = {int(c) for c in q.get("attribute_ids[catalog]", "").split(",") if c}
             pmin = float(q["price_from"]) if q.get("price_from") else None
             pmax = float(q["price_to"]) if q.get("price_to") else None
         except ValueError:

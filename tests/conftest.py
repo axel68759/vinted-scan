@@ -100,3 +100,10 @@ async def clean(pool: asyncpg.Pool) -> asyncpg.Pool:
         " metrics_minute, proxy_state, scraper_heartbeat, market_stats"
     )
     return pool
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy_bypass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le VPS définit NO_PROXY=127.0.0.1 : curl contournerait alors les faux proxies locaux."""
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)

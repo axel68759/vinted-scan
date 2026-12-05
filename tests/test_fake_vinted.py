@@ -16,7 +16,8 @@ def test_fake_server_matches_parser() -> None:
     assert page.items[0].id > page.items[-1].id and page.items[0].brand
     assert c.get("/svc-catalogue/items", params={"page": 11}).status_code == 400
     r = c.get(
-        "/svc-catalogue/items", params={"catalog_ids": LEAVES[0], "price_from": 5, "price_to": 9.9}
+        "/svc-catalogue/items",
+        params={"attribute_ids[catalog]": LEAVES[0], "price_from": 5, "price_to": 9.9},
     )
     prices = [i.price_cents for i in parse_items_page(r.json()).items]
     assert prices and all(500 <= p <= 990 for p in prices)
