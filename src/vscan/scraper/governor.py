@@ -5,9 +5,10 @@ Le plancher de l'intervalle de chaque proxy (`interval_min_s`) bouge entre `base
 limite dure) : il baisse d'un cran par tick tant qu'il y a du retard, remonte sinon. Le débit
 réel reste borné par la demande du planificateur et par l'AIMD de chaque proxy.
 
-Un « blocage » se compte en entrées de proxy en cooldown sur refus 429/403 (une rafale de
-requêtes en vol sur le même proxy ne compte qu'une fois). Il y a blocage quand, sur `window_s`,
-on compte au moins `threshold` entrées ET qu'au moins la moitié des proxies sont touchés (un seul
+Un proxy est « bloqué » quand il est entré `threshold` fois de suite en cooldown sur refus
+429/403 sans aucune réponse OK entre-temps (une rafale de requêtes en vol ne compte qu'une fois).
+Il n'y a pas de fenêtre de temps : le cooldown double à chaque échec, une fenêtre fixe finirait
+par ne plus rien voir. Il y a blocage quand au moins la moitié des proxies sont bloqués (un seul
 proxy en difficulté parmi des proxies sains ne fait pas escalader). Escalade :
 - niveau 0 : le rattrapage des anciennes annonces compte comme du retard ;
 - niveau 1 : il ne compte plus (seules les nouveautés font accélérer) ;
@@ -17,8 +18,6 @@ Chaque escalade remet le plancher au rythme sage, et les refus des `grace_s` sec
 """
 
 from __future__ import annotations
-
-from collections import deque
 
 HALTED = 2
 
@@ -35,7 +34,6 @@ class RateGovernor:
         hard_floor: float,
         step: float = 0.1,
         threshold: int = 3,
-        window_s: float = 300.0,
         grace_s: float = 60.0,
         level: int = 0,
         proxies: int = 1,
@@ -46,12 +44,11 @@ class RateGovernor:
         self.hard_floor = hard_floor
         self.step = step
         self.threshold = threshold
-        self.window_s = window_s
         self.grace_s = grace_s
         self.level = min(level, HALTED)
         self.floor = base_floor
         self.min_distinct = max(1, -(-proxies // 2))  # moitié des proxies, arrondie au-dessus
-        self._refusals: deque[tuple[float, str]] = deque()
+        self._streaks: dict[str, int] = {}  # entrées en cooldown depuis le dernier OK
         self._ignore_until = float("-inf")
 
     @property
@@ -59,22 +56,23 @@ class RateGovernor:
         return self.level >= HALTED
 
     def record_refusal(self, now: float, proxy: str = "") -> None:
+        """Un proxy vient d'entrer en cooldown sur refus 429/403."""
         if now >= self._ignore_until:
-            self._refusals.append((now, proxy))
+            self._streaks[proxy] = self._streaks.get(proxy, 0) + 1
+
+    def record_success(self, proxy: str = "") -> None:
+        """Une réponse OK : ce proxy n'est plus bloqué."""
+        self._streaks.pop(proxy, None)
 
     def _blocked(self) -> bool:
-        return (
-            len(self._refusals) >= self.threshold
-            and len({p for _, p in self._refusals}) >= self.min_distinct
-        )
+        blocked = sum(1 for n in self._streaks.values() if n >= self.threshold)
+        return blocked >= self.min_distinct
 
     def tick(self, now: float, *, late_feeds: bool, late_backfill: bool) -> bool:
         """Met à jour le niveau et le plancher. Rend True si le niveau vient de changer."""
-        while self._refusals and self._refusals[0][0] < now - self.window_s:
-            self._refusals.popleft()
         if not self.halted and self._blocked():
             self.level += 1
-            self._refusals.clear()
+            self._streaks.clear()
             self._ignore_until = now + self.grace_s
             self.floor = self.base_floor
             return True

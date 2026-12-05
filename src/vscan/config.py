@@ -46,9 +46,9 @@ class Settings(BaseSettings):
     boost_step: float = 0.1
     # Une catégorie est en retard quand son passage prévu a plus de ce délai de retard.
     boost_overdue_grace_s: float = 120.0
-    # Blocage : au moins block_threshold refus (429/403) en block_window_s secondes.
+    # Un proxy est bloqué après block_threshold entrées en cooldown sur 429/403 sans aucun OK
+    # entre-temps ; blocage quand au moins la moitié des proxies le sont.
     block_threshold: int = 3
-    block_window_s: float = 300.0
     block_grace_s: float = 60.0
     # Budget de trafic par les proxies, en octets (0 = sans limite). Une fois atteint, le
     # scraper n'envoie plus aucune requête (il reste en vie : l'API et le dashboard marchent).

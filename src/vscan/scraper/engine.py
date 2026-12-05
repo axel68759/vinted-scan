@@ -54,12 +54,12 @@ class Engine:
                 hard_floor=min(settings.boost_min_interval_s, settings.proxy_interval_min_s),
                 step=settings.boost_step,
                 threshold=settings.block_threshold,
-                window_s=settings.block_window_s,
                 grace_s=settings.block_grace_s,
                 proxies=len(self.proxies.slots),
             )
             gov = self.governor
             self.proxies.on_refusal = lambda label: gov.record_refusal(time.monotonic(), label)
+            self.proxies.on_success = gov.record_success
 
             def gate() -> None:
                 if gov.halted:

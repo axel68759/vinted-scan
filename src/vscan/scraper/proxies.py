@@ -139,6 +139,8 @@ class ProxyPool:
         # Appelé (avec le libellé du proxy) quand un refus 429/403 fait ENTRER un proxy en
         # cooldown : les refus des requêtes déjà en vol sur ce proxy ne comptent qu'une fois.
         self.on_refusal: Callable[[str], None] | None = None
+        # Appelé (avec le libellé du proxy) à chaque réponse OK.
+        self.on_success: Callable[[str], None] | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ProxyPool:
@@ -193,6 +195,8 @@ class ProxyPool:
         refused = outcome in (Outcome.RATE_LIMITED, Outcome.FORBIDDEN)
         if self.on_refusal is not None and refused and cooldown and not was_cooling:
             self.on_refusal(slot.label)
+        elif self.on_success is not None and outcome is Outcome.OK:
+            self.on_success(slot.label)
         self._changed.set()
         return cooldown
 

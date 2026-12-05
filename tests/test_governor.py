@@ -21,7 +21,7 @@ from vscan.scraper.scheduler import Cursor, Scheduler
 
 def gov(**kw: float) -> RateGovernor:
     base: dict[str, float] = dict(  # proxies=1 par défaut
-        base_floor=1.0, hard_floor=0.25, step=0.1, threshold=3, window_s=300, grace_s=60
+        base_floor=1.0, hard_floor=0.25, step=0.1, threshold=3, grace_s=60
     )
     base.update(kw)
     return RateGovernor(**base)  # type: ignore[arg-type]
@@ -67,10 +67,11 @@ def test_second_block_halts_and_in_flight_refusals_do_not_count() -> None:
         g.record_refusal(t)
     g.tick(8, late_feeds=True, late_backfill=True)
     assert g.level == 1
-    # Refus trop espacés (hors fenêtre) : pas de blocage.
-    for t in (100, 500, 900):
+    # Des refus entrecoupés de réponses OK : le proxy n'est pas bloqué.
+    for t in (100, 200, 300, 400):
         g.record_refusal(t)
-        g.tick(t, late_feeds=True, late_backfill=True)
+        g.record_success()
+        g.tick(t + 1, late_feeds=True, late_backfill=True)
     assert g.level == 1
     for t in (1000, 1001, 1002):
         g.record_refusal(t)
@@ -81,15 +82,35 @@ def test_second_block_halts_and_in_flight_refusals_do_not_count() -> None:
     assert g.level == HALTED, "l'arrêt est définitif jusqu'à intervention"
 
 
+def test_a_persistent_block_on_the_single_direct_proxy_halts_despite_growing_cooldowns() -> None:
+    """Revue n° 2 de la PR #17 : le cooldown double à chaque échec (30, 60, 120… 900 s). Avec
+    une fenêtre de temps fixe, le niveau 2 n'arrivait jamais sur le seul proxy direct."""
+    g = gov(grace_s=60)
+    t, cooldown, halted_at = 0.0, 30.0, None
+    while t < 3 * 3600:
+        g.record_refusal(t)  # le proxy entre en cooldown, aucun OK entre-temps
+        if g.tick(t + 1, late_feeds=True, late_backfill=True) and g.halted:
+            halted_at = t
+            break
+        t += cooldown
+        cooldown = min(900.0, cooldown * 2)
+    assert halted_at is not None, "un blocage persistant doit finir par arrêter le scraper"
+    assert halted_at < 3600
+
+
 def test_one_struggling_proxy_among_healthy_ones_does_not_escalate() -> None:
     """Revue PR #17 : un seul proxy en difficulté parmi trois ne doit pas faire escalader."""
     g = gov(proxies=3)
     for t in (1, 2, 3, 4, 5):
         g.record_refusal(t, "p1")
     g.tick(6, late_feeds=True, late_backfill=True)
-    assert g.level == 0
-    g.record_refusal(7, "p2")  # la moitié des proxies (2 sur 3) est touchée : blocage
-    assert g.tick(8, late_feeds=True, late_backfill=True) is True
+    assert g.level == 0, "p1 bloqué, mais p2 et p3 sains"
+    for t in (7, 8):
+        g.record_refusal(t, "p2")
+    g.tick(9, late_feeds=True, late_backfill=True)
+    assert g.level == 0, "p2 pas encore bloqué (2 entrées sur 3)"
+    g.record_refusal(10, "p2")  # la moitié des proxies (2 sur 3) est bloquée : blocage
+    assert g.tick(11, late_feeds=True, late_backfill=True) is True
     assert g.level == 1
 
 
@@ -110,6 +131,11 @@ def test_a_burst_of_in_flight_refusals_on_one_proxy_counts_once() -> None:
     slot.in_flight = 1
     pool.release(slot, Outcome.HTTP_ERROR)
     assert len(seen) == 2, "seuls les 429/403 comptent"
+    ok: list[str] = []
+    pool.on_success = ok.append
+    slot.in_flight = 1
+    pool.release(slot, Outcome.OK)
+    assert ok == [slot.label], "une réponse OK est signalée (elle débloque le proxy)"
 
 
 def _cursor(key: str, kind: str, late_s: float, state: str = "pending") -> Cursor:
@@ -169,7 +195,6 @@ async def test_engine_speeds_up_then_backs_off_then_halts_and_stays_halted(
             boost_step=0.2,
             boost_overdue_grace_s=0,
             block_threshold=3,
-            block_window_s=30,
             block_grace_s=0.5,
             proxy_cooldown_base_s=0.2,
             proxy_cooldown_max_s=0.5,
@@ -192,8 +217,10 @@ async def test_engine_speeds_up_then_backs_off_then_halts_and_stays_halted(
             h.admin("/__admin/clear")
             await asyncio.sleep(1.0)  # au-delà de la grâce
             # Second blocage : arrêt.
-            h.admin("/__admin/fail", proxy="*", status=429, seconds=15)
-            await asyncio.wait_for(_until(lambda: status.get("state") == "halted_blocked"), 20)
+            # Il faut 3 entrées en cooldown sans OK sur un proxy, alors que les curseurs en échec
+            # sont repoussés d'une minute (peu de tâches dues) : environ 10 s ici, marge large.
+            h.admin("/__admin/fail", proxy="*", status=429, seconds=60)
+            await asyncio.wait_for(_until(lambda: status.get("state") == "halted_blocked"), 60)
             h.admin("/__admin/clear")
             await asyncio.sleep(0.3)  # les requêtes déjà en vol se terminent
             sent = sum(sl.requests_total for sl in engine.proxies.slots)
