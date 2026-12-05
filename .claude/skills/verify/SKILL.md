@@ -11,11 +11,19 @@ Les tests et le lint ne suffisent pas : ce skill lance l'application et fait le 
 
 ## Ce projet
 
-- **Lancer** : `<commande>` (prête quand : `<signe visible : port ouvert, ligne de log, URL>`)
-- **Piloter** : `<navigateur via Playwright, requêtes HTTP, CLI, TUI…>`
-- **Données de test** : `<fixtures, compte de test, base locale ; jamais de données de production>`
-- **Arrêter et nettoyer** : `<commande>`
-- **Pièges connus** : `<ports, variables d'environnement, services externes à simuler>`
+- **Lancer** : `make e2e-up` (prête quand la commande affiche « pile e2e saine en N s » ; dashboard sur http://127.0.0.1:18000, faux Vinted sur http://127.0.0.1:18080). Jamais la pile de production (`docker compose` sans `-p vscan-e2e`), qui tourne sur ce même VPS.
+- **Piloter** :
+  - le navigateur via Playwright Python (`uv run python`, voir `tests/e2e/test_ui_dashboard.py`) ;
+  - l'API : `curl http://127.0.0.1:18000/api/...` (contrat dans `docs/api.md`) ;
+  - l'injection de pannes : `curl -X POST http://127.0.0.1:18080/__admin/fail -H 'content-type: application/json' -d '{"proxy":"p2","status":429,"seconds":30}'`, puis `/__admin/clear` ;
+  - la base : `docker compose -f docker-compose.yml -f docker-compose.e2e.yml -p vscan-e2e exec db psql -U vscan -d vscan`.
+- **Données de test** : le faux Vinted (20 000 annonces au départ, +20/s, arbre de 16 feuilles) et 3 faux proxies avec des identifiants factices. Jamais Vinted réel ni des proxies réels dans `verify`.
+- **Arrêter et nettoyer** : `make e2e-down` (garde le log dans `artifacts/e2e-compose.log`, supprime le volume e2e).
+- **Pièges connus** :
+  - `NO_PROXY` est défini dans l'environnement du VPS : les tests le retirent eux-mêmes.
+  - Chromium a besoin de bibliothèques système. Sur le VPS, sans sudo : `export LD_LIBRARY_PATH=/tmp/vscan-libs/root/usr/lib/aarch64-linux-gnu:/tmp/vscan-libs/root/lib/aarch64-linux-gnu` (bibliothèques extraites avec `apt-get download` ; si `/tmp` a été vidé, les réextraire). En CI : `playwright install --with-deps`.
+  - Un `docker kill` manuel ne déclenche pas la politique de redémarrage. Pour simuler un plantage, il faut un `kill -9` du processus sous tini.
+  - Le rattrapage e2e dure environ 2 min : au-delà, il n'y a plus de tranche en cours.
 
 ## 1. Savoir quoi vérifier
 
