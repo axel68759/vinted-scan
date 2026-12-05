@@ -112,3 +112,40 @@ async def test_engine_waits_when_catalogs_unreachable_but_known(clean: asyncpg.P
     assert "feed:3000" in engine.scheduler.cursors
     await engine.fetcher.close()
     assert SINK.dropped == 0
+
+
+async def test_blocked_proxy_page_is_retried_on_a_healthy_one(clean: asyncpg.Pool) -> None:
+    """Un 429 sur un proxy ne met pas le flux en pause : la page est relancée sur un proxy sain
+    (vérification finale du chantier : 60 s sans requête alors que deux proxies étaient sains)."""
+    setup_logging("WARNING", persist=False)
+    async with fake_vinted(("p1", "p2"), initial=3000) as h:
+        s = settings_for(h.url, list(h.proxies.values()), backfill_enabled=False)
+        engine = Engine(s, clean, {})
+        await engine.bootstrap()
+        h.admin("/__admin/fail", proxy="p1", status=429, seconds=60)
+        # Le prochain proxy servi est p1 (bloqué) : on le force en tête de file.
+        p1, p2 = engine.proxies.slots
+        p2.next_at = p1.next_at + 10
+        g = engine.scheduler.cursors["global"]
+        await engine._feed(g)
+        assert g.failures == 0 and g.last_run_at is not None, "flux en échec malgré p2 sain"
+        assert p1.last_status == "429" and p2.last_status == "ok"
+        await engine.fetcher.close()
+
+
+async def test_no_retry_when_every_proxy_is_blocked(clean: asyncpg.Pool) -> None:
+    """Sans proxy sain, pas de relance immédiate : l'échec est rendu et le curseur prend son
+    backoff (jamais de boucle sans backoff)."""
+    setup_logging("WARNING", persist=False)
+    async with fake_vinted(("p1", "p2"), initial=3000) as h:
+        s = settings_for(h.url, list(h.proxies.values()), backfill_enabled=False)
+        engine = Engine(s, clean, {})
+        await engine.bootstrap()
+        h.admin("/__admin/fail", proxy="*", status=429, seconds=60)
+        before = sum(sl.requests_total for sl in engine.proxies.slots)
+        g = engine.scheduler.cursors["global"]
+        await engine._feed(g)
+        after = sum(sl.requests_total for sl in engine.proxies.slots)
+        assert g.failures == 1
+        assert after - before == 2  # un essai, puis une relance sur l'autre proxy, puis stop
+        await engine.fetcher.close()
