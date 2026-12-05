@@ -199,25 +199,27 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
         lambda: compose("ps", "--format", "{{.Health}}", "scraper").strip() == "healthy",
         timeout=60,
     )
-    # Le processus relancé reprend au moins une de ces tranches : elle avance (ou se termine)
-    # sans jamais être repassée sous sa page sauvegardée.
-    keys = ", ".join(f"'{k}'" for k in before)
-    lowest: dict[str, int] = dict(before)
+    # Preuve par les événements du NOUVEAU processus (horodatés après son démarrage, donc
+    # ni l'ancien processus juste avant le kill, ni un relevé trop tardif) : la première page
+    # qu'il traite pour une tranche en cours est sa page sauvegardée, pas la page 1.
+    restarted_at = sql("SELECT started_at FROM scraper_heartbeat WHERE id = 1")
 
-    def resumed() -> bool:
-        rows = sql(f"SELECT key, page, state FROM scrape_cursors WHERE key IN ({keys})")
-        progressed = False
+    def first_pages_after_restart() -> dict[str, int]:
+        rows = sql(
+            "SELECT data->>'catalog_id', data->>'price_from', coalesce(data->>'price_to', 'inf'),"
+            " data->>'page' FROM scrape_events"
+            " WHERE event IN ('backfill.page', 'backfill.done', 'backfill.split')"
+            f" AND ts > '{restarted_at}'::timestamptz ORDER BY id"
+        )
+        first: dict[str, int] = {}
         for line in rows.splitlines():
-            key, page, state = line.split("|")
-            if state == "pending":
-                lowest[key] = min(lowest[key], int(page))
-                progressed |= int(page) > before[key]
-            else:  # done ou split : traitée par le nouveau processus
-                progressed = True
-        return progressed
+            cat, lo, hi, page = line.split("|")
+            first.setdefault(f"bf:{cat}:{lo}:{hi}", int(page))
+        return {k: p for k, p in first.items() if k in before}
 
-    assert wait_for(resumed, timeout=120, step=0.5), f"aucune tranche reprise : {before}"
-    regressed = {k: (before[k], low) for k, low in lowest.items() if low < before[k]}
-    assert not regressed, f"tranches reparties en arrière : {regressed}"
+    resumed = wait_for(first_pages_after_restart, timeout=120, step=0.5)
+    assert resumed, f"aucune tranche en cours reprise après le redémarrage : {before}"
+    regressed = {k: (before[k], p) for k, p in resumed.items() if p < before[k]}
+    assert not regressed, f"tranches reparties en arrière (sauvegardée, reprise) : {regressed}"
     n = item_count()
     assert wait_for(lambda: item_count() > n, timeout=60), "pas de reprise après le kill"
