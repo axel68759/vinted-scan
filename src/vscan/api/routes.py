@@ -9,12 +9,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import asyncpg
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import StreamingResponse
 
 from vscan.api.events import PING_S, Broadcaster, event_row, sse
 from vscan.config import Settings
-from vscan.stats import find_deals, market_overview
+from vscan.stats import find_deals, market_overview, subtree_filter
 
 router = APIRouter()
 LEVELS = ["debug", "info", "warning", "error", "critical"]
@@ -58,6 +58,13 @@ async def overview(request: Request) -> dict[str, Any]:
     total = items["estimate"] if items and items["estimate"] > 100_000 else None
     if total is None:
         total = await db.fetchval("SELECT count(*) FROM items")
+        with_catalog = await db.fetchval("SELECT count(*) FROM items WHERE catalog_id IS NOT NULL")
+    else:
+        # Grande table : part estimée depuis les statistiques de Postgres (pas de parcours).
+        null_frac = await db.fetchval(
+            "SELECT null_frac FROM pg_stats WHERE tablename = 'items' AND attname = 'catalog_id'"
+        )
+        with_catalog = round(total * (1 - float(null_frac or 0)))
     req = await db.fetchrow(
         """
         SELECT coalesce(sum(requests), 0)::bigint AS requests, coalesce(sum(ok), 0)::bigint AS ok,
@@ -108,6 +115,7 @@ async def overview(request: Request) -> dict[str, Any]:
             "total": int(total or 0),
             "last_hour": int(items["last_hour"]) if items else 0,
             "last_24h": int(items["last_24h"]) if items else 0,
+            "with_catalog": int(with_catalog or 0),
         },
         "requests": {
             "per_min": round(int(req["last_5"]) / 5, 1),
@@ -176,23 +184,34 @@ async def events(
 
 
 @router.get("/events/stream")
-async def events_stream(request: Request, last_id: int | None = None) -> StreamingResponse:
+async def events_stream(
+    request: Request,
+    last_id: int | None = None,
+    last_event_id: Annotated[str | None, Header()] = None,
+) -> StreamingResponse:
     broadcaster: Broadcaster = request.app.state.broadcaster
     db = _db(request)
+    # Reconnexion automatique du navigateur : il renvoie le dernier id dans Last-Event-ID.
+    if last_id is None and last_event_id and last_event_id.isascii() and last_event_id.isdigit():
+        last_id = int(last_event_id[:19])
 
     async def gen() -> AsyncIterator[str]:
         async with broadcaster.subscribe() as q:
             # Rattrapage de ce qui a été manqué (abonné AVANT la lecture : rien ne se perd).
             sent = last_id or 0
             if last_id is not None:
-                rows = await db.fetch(
-                    "SELECT id, ts, level, component, event, data FROM scrape_events"
-                    " WHERE id > $1 ORDER BY id LIMIT 500",
-                    last_id,
-                )
-                for r in rows:
-                    sent = max(sent, r["id"])
-                    yield sse("log", json.dumps(event_row(r), default=str), r["id"])
+                # Par pages de 500, jusqu'au bout : rien entre last_id et l'abonnement ne se perd.
+                while True:
+                    rows = await db.fetch(
+                        "SELECT id, ts, level, component, event, data FROM scrape_events"
+                        " WHERE id > $1 ORDER BY id LIMIT 500",
+                        sent,
+                    )
+                    for r in rows:
+                        sent = max(sent, r["id"])
+                        yield sse("log", json.dumps(event_row(r), default=str), r["id"])
+                    if len(rows) < 500:
+                        break
             yield sse("ping", "{}")
             while True:
                 if await request.is_disconnected():
@@ -346,7 +365,7 @@ async def deals(
 
 
 _SORTS = {
-    "recent": "i.first_seen_at DESC",
+    "recent": "i.first_seen_at DESC, i.id DESC",  # même instant pour toute une page
     "price_asc": "i.price_cents ASC, i.id",
     "price_desc": "i.price_cents DESC, i.id",
     "favourites": "i.favourite_count DESC NULLS LAST, i.id",
@@ -367,11 +386,12 @@ async def items(
 ) -> dict[str, Any]:
     where = """
         WHERE ($1::text IS NULL OR to_tsvector('simple', i.title) @@ plainto_tsquery('simple', $1))
-          AND ($2::int IS NULL OR i.catalog_id = $2)
+          AND {subtree}
           AND ($3::text IS NULL OR lower(i.brand) = lower($3))
           AND ($4::bigint IS NULL OR i.price_cents >= $4)
           AND ($5::bigint IS NULL OR i.price_cents <= $5)
     """
+    where = where.replace("{subtree}", subtree_filter("$2"))
     args = (q or None, catalog_id, brand or None, min_price, max_price)
     db = _db(request)
     # Compte plafonné : un count(*) exact sur des millions de lignes coûterait trop cher.

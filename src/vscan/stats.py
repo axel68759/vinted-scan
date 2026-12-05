@@ -44,6 +44,16 @@ async def compute_market_stats(pool: asyncpg.Pool, window_days: int) -> int:
     return int(status.split()[-1])
 
 
+def subtree_filter(param: str, column: str = "i.catalog_id") -> str:
+    """Filtre SQL « la catégorie `param` ou une de ses sous-catégories » (NULL : pas de filtre)."""
+    # Fragments constants (placeholders $n et noms de colonnes) : les valeurs restent paramétrées.
+    return f"""({param}::int IS NULL OR {column} IN (
+        WITH RECURSIVE sub(id) AS (
+            SELECT {param}::int
+            UNION SELECT c.id FROM catalogs c JOIN sub ON c.parent_id = sub.id
+        ) SELECT id FROM sub))"""  # noqa: S608
+
+
 async def market_overview(
     conn: asyncpg.Pool | asyncpg.Connection, days: int, catalog_id: int | None = None
 ) -> dict[str, Any]:
@@ -150,11 +160,11 @@ WHERE i.first_seen_at > now() - make_interval(days => $1::int)
   AND m.median_cents > 0
   AND i.price_cents > 0
   AND i.price_cents <= m.median_cents * $3::float8
-  AND ($4::int IS NULL OR i.catalog_id = $4)
+  AND {SUBTREE4}
   AND ($5::text IS NULL OR lower(i.brand) = lower($5))
 ORDER BY ratio ASC, i.first_seen_at DESC
 LIMIT $6
-"""
+""".replace("{SUBTREE4}", subtree_filter("$4"))
 
 
 async def find_deals(

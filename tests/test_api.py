@@ -60,6 +60,7 @@ def test_rest_endpoints_shapes(client: TestClient) -> None:
     o = client.get("/api/overview").json()
     assert o["scraper"]["healthy"] is True and o["scraper"]["state"] == "running"
     assert o["items"]["total"] == 37 and o["items"]["last_hour"] == 37
+    assert o["items"]["with_catalog"] == 37
     assert o["requests"]["outcomes_1h"] == {
         "ok": 9,
         "http_429": 1,
@@ -90,6 +91,18 @@ def test_rest_endpoints_shapes(client: TestClient) -> None:
     assert client.get("/api/items", params={"q": "t1"}).json()["total"] == 1
     assert client.get("/api/items", params={"sort": "nope"}).status_code == 422
     assert len(client.get("/api/catalogs").json()) == 3
+    # Une catégorie parente couvre ses sous-catégories (comme /api/market).
+    assert client.get("/api/items", params={"catalog_id": 1}).json()["total"] == 37
+    assert [d["id"] for d in client.get("/api/deals", params={"catalog_id": 1}).json()] == [1]
+
+
+def test_recent_sort_pages_without_duplicates(client: TestClient) -> None:
+    """Toute une page insérée dans une transaction a le même first_seen_at : départage par id."""
+    seen: list[int] = []
+    for offset in range(0, 40, 7):
+        page = client.get("/api/items", params={"limit": 7, "offset": offset}).json()["items"]
+        seen += [i["id"] for i in page]
+    assert len(seen) == 37 and len(set(seen)) == 37
 
 
 async def test_events_rest_and_sse_under_5s(seeded: asyncpg.Pool, db_dsn: str) -> None:
@@ -143,6 +156,47 @@ async def test_events_rest_and_sse_under_5s(seeded: asyncpg.Pool, db_dsn: str) -
 
             rest = (await c.get("/api/events", params={"level": "warning"})).json()
             assert [e["event"] for e in rest] == ["live.line"]
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+async def test_sse_catch_up_beyond_500_and_last_event_id(seeded: asyncpg.Pool, db_dsn: str) -> None:
+    """Le rattrapage rejoue tout ce qui a été manqué, même au-delà de 500 lignes, et suit
+    l'en-tête Last-Event-ID envoyé par le navigateur à la reconnexion."""
+    s = Settings(database_url=SecretStr(db_dsn), web_dist="/nonexistent")
+    port = free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(s), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:  # noqa: ASYNC110  (serveur dans un autre thread)
+        await asyncio.sleep(0.05)
+    now = datetime.now(UTC)
+    rows = [
+        {"ts": now, "level": "info", "component": "client", "event": f"e{i}", "data": {}}
+        for i in range(1200)
+    ]
+    try:
+        start = await seeded.fetchval("SELECT coalesce(max(id), 0) FROM scrape_events")
+        await write_events(seeded, rows)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as c:
+            for how in ("param", "header"):
+                ids: list[int] = []
+                kw: dict[str, object] = (
+                    {"params": {"last_id": start}}
+                    if how == "param"
+                    else {"headers": {"Last-Event-ID": str(start)}}
+                )
+                async with c.stream("GET", "/api/events/stream", **kw) as r:  # type: ignore[arg-type]
+                    async for line in r.aiter_lines():
+                        if line.startswith("id: "):
+                            ids.append(int(line[4:]))
+                        elif line.startswith("event: ping"):
+                            break
+                assert len(ids) == 1200, how
+                assert ids == sorted(set(ids)) and ids[0] > start
     finally:
         server.should_exit = True
         thread.join(5)
