@@ -123,3 +123,18 @@ def test_unexpected_shapes_cost_one_item_at_most() -> None:
     ids = [i.id for i in page.items]
     assert 9 in ids and 4 not in ids and page.total_entries == 0
     assert len(page.items) + page.skipped == 5
+
+
+def test_search_params_use_attribute_ids_and_exclusive_upper_bound() -> None:
+    from vscan.vinted import search_params
+
+    p = search_params(page=2, catalog_id=1773, price_from_cents=1000, price_to_cents=2000)
+    assert p == {
+        "page": 2,
+        "order": "newest_first",
+        "attribute_ids[catalog]": 1773,
+        "price_from": "10.00",
+        "price_to": "19.99",
+    }
+    assert "catalog_ids" not in p
+    assert "price_from" not in search_params(price_from_cents=0)

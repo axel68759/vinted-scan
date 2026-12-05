@@ -11,8 +11,9 @@ Ce que le scraper utilise, relevé à la main depuis la machine de dev (sans pro
 
 - L'ancienne route `/api/v2/catalog/items` renvoie **404**. La base `https://api.vinted.fr` vient du bundle JS (`api` + domaine ; `api.edge` pour certains services).
 - En-têtes envoyés par le site : `Platform: web`, `X-Next-App: marketplace-web`, `Locale: fr-FR`, plus `Origin` et `Referer` de `www.vinted.fr`.
-- Paramètres : `page`, `per_page` (96 max), `order=newest_first`, `catalog_ids`, `price_from`, `price_to` (en euros, **bornes incluses**, décimales acceptées).
-- **Plafond : 960 résultats par recherche.** `total_entries` vaut au plus 960 et `page=11` renvoie **400**. Même `catalog_ids=1206&price_from=10&price_to=10` atteint le plafond : impossible de connaître le vrai total, ni de tout parcourir par tranches de prix sur les grosses catégories.
+- Paramètres : `page`, `per_page` (96 max), `order=newest_first`, `price_from`, `price_to` (en euros, **bornes incluses**, décimales acceptées).
+- **Catégorie : `attribute_ids[catalog]=<id>`** (plusieurs ids séparés par des virgules). Le client JS envoie un objet `attribute_ids: {catalog: "…"}` qu'axios sérialise ainsi ; la marque passe de la même façon (`attribute_ids[brand]`). **`catalog_ids` est accepté mais ignoré** : la réponse est alors celle du flux global, sans erreur. Piège vu le 2026-12-05.
+- **Plafond : 960 résultats par recherche.** `total_entries` vaut au plus 960 et `page=11` renvoie **400**. Même une catégorie fine à un prix exact (`attribute_ids[catalog]=1773&price_from=10&price_to=10`, capes et ponchos à 10 €) atteint le plafond : impossible de connaître le vrai total, et le découpage par tranches de prix ne rattrape qu'un échantillon de l'historique. Seules quelques tranches hautes passent sous le plafond (1773 au-dessus de 1 000 € : 320).
 - Une page de 96 contient souvent un peu moins d'annonces (75 à 96) : certaines sont filtrées côté serveur.
 - Le flux global (`newest_first` sans catégorie) semble mis en cache : aucune annonce nouvelle en 15 s, et la même tête de liste plusieurs minutes de suite. **Les nouveautés par catégorie sont la source principale.**
 - Le flux de vinted.fr mélange des annonces d'autres pays (titres en allemand ou en italien).
@@ -25,7 +26,7 @@ Ce que le scraper utilise, relevé à la main depuis la machine de dev (sans pro
   - `accessibility_label` : « Titre, marque: X, état: Y, taille: Z, 13.00 €, 14.35 € » (chaque partie est facultative) ;
   - `first_line` = la marque si `marque:` figure dans le libellé, sinon le titre ;
   - `second_line` = « taille · état » ou « état ».
-- La catégorie n'est connue que si on a filtré par `catalog_ids` : une annonce vue seulement dans le flux global reste sans catégorie jusqu'à ce qu'un balayage de catégorie la croise.
+- La catégorie n'est connue que si on a filtré par `attribute_ids[catalog]` : une annonce vue seulement dans le flux global reste sans catégorie jusqu'à ce qu'un balayage de catégorie la croise.
 - Pas de date de publication : on retient `first_seen_at`.
 - Données personnelles : on garde `user.id` et `user.business`, jamais `login` ni la photo de profil (contrat).
 
