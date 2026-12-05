@@ -116,11 +116,11 @@ export interface Deal {
   group_n: number;
   brand: string;
   condition: string;
-  size: string;
+  size: string | null;
   catalog_id: number;
-  catalog_path: string;
+  catalog_path: string | null;
   url: string;
-  photo_url: string;
+  photo_url: string | null;
   first_seen_at: string;
 }
 
@@ -137,14 +137,14 @@ export interface Item {
   id: number;
   title: string;
   price_cents: number;
-  total_price_cents: number;
-  brand: string;
-  size: string;
-  condition: string;
-  catalog_id: number;
-  catalog_path: string;
+  total_price_cents: number | null;
+  brand: string | null;
+  size: string | null;
+  condition: string | null;
+  catalog_id: number | null;
+  catalog_path: string | null;
   url: string;
-  photo_url: string;
+  photo_url: string | null;
   favourite_count: number;
   first_seen_at: string;
   last_seen_at: string;
@@ -187,7 +187,15 @@ export interface Api {
   items(q?: ItemsQuery): Promise<ItemsPage>;
   catalogs(): Promise<CatalogNode[]>;
   /** Abonnement au flux live ; rend une fonction de désabonnement. */
-  stream(onEvent: (e: LogEvent) => void, onStatus?: (s: StreamStatus) => void): () => void;
+  /**
+   * Flux live. `lastId` : plus grand id déjà reçu (historique) ; le serveur rejoue la suite.
+   * Reconnexion automatique, qui reprend après le dernier id vu.
+   */
+  stream(
+    onEvent: (e: LogEvent) => void,
+    onStatus?: (s: StreamStatus) => void,
+    lastId?: number,
+  ): () => void;
 }
 
 export type StreamStatus = "connecting" | "open" | "error";

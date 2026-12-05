@@ -111,9 +111,19 @@ const LEAVES_SHUFFLED = (() => {
   return [...LEAVES].sort(() => r() - 0.5);
 })();
 
-function buildItems(): Item[] {
+/** Les données factices ont toujours marque, état, catégorie… (la vraie API peut rendre null). */
+type MockItem = Item & {
+  brand: string;
+  size: string;
+  condition: string;
+  catalog_id: number;
+  catalog_path: string;
+  photo_url: string;
+};
+
+function buildItems(): MockItem[] {
   const r = rng(42);
-  const items: Item[] = [];
+  const items: MockItem[] = [];
   for (let i = 0; i < 2400; i++) {
     const cat = pickZipf(r, LEAVES_SHUFFLED, 0.7);
     const brand = pickZipf(r, BRANDS, 0.8);
@@ -140,7 +150,7 @@ function buildItems(): Item[] {
   }
   return items;
 }
-let ITEMS: Item[] | null = null;
+let ITEMS: MockItem[] | null = null;
 const items = () => (ITEMS ??= buildItems());
 
 // --- Proxies ---------------------------------------------------------------------------------
@@ -276,8 +286,8 @@ function median(xs: number[]): number {
   return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
 }
 
-function groupBy<K>(xs: Item[], key: (i: Item) => K): Map<K, Item[]> {
-  const m = new Map<K, Item[]>();
+function groupBy<K>(xs: MockItem[], key: (i: MockItem) => K): Map<K, MockItem[]> {
+  const m = new Map<K, MockItem[]>();
   for (const x of xs) {
     const k = key(x);
     const arr = m.get(k);

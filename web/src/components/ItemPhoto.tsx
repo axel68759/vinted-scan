@@ -3,7 +3,7 @@ import { ImageOff } from "lucide-react";
 import { safeHttpUrl } from "../lib/url";
 
 /** Photo d'annonce : uniquement http(s), chargement différé, repli si l'image ne charge pas. */
-export function ItemPhoto({ src, alt, className = "" }: { src: string; alt: string; className?: string }) {
+export function ItemPhoto({ src, alt, className = "" }: { src: string | null; alt: string; className?: string }) {
   const url = safeHttpUrl(src);
   const [failed, setFailed] = useState(false);
   if (!url || failed) {

@@ -78,3 +78,9 @@ export function formatTimeMs(isoDate: string): string {
   const d = new Date(isoDate);
   return `${timeFmt.format(d)}.${String(d.getMilliseconds()).padStart(3, "0")}`;
 }
+
+/** Deux derniers niveaux d'un chemin de catégorie (« Hommes > Chaussures > Baskets » → « Chaussures › Baskets »). */
+export function shortPath(path: string | null | undefined): string {
+  if (!path) return "—";
+  return path.split(" > ").slice(-2).join(" › ");
+}

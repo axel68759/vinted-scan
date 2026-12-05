@@ -60,13 +60,23 @@ export default function LivePage() {
   useEffect(() => {
     let alive = true;
     let batch: LogEvent[] = [];
+    let off: (() => void) | null = null;
+    // Le flux s'ouvre après l'historique, à partir de son plus grand id : pas de trou entre les deux.
+    const startStream = (lastId?: number) => {
+      if (!alive) return;
+      off = api.stream(
+        (e) => batch.push(e),
+        (s) => alive && setStatus(s),
+        lastId,
+      );
+    };
     api.events({ limit: 500 }).then(
-      (events) => alive && dispatch({ type: "seed", events }),
-      () => {},
-    );
-    const off = api.stream(
-      (e) => batch.push(e),
-      (s) => alive && setStatus(s),
+      (events) => {
+        if (!alive) return;
+        dispatch({ type: "seed", events });
+        startStream(events.reduce((m, e) => Math.max(m, e.id), 0));
+      },
+      () => startStream(),
     );
     const flush = setInterval(() => {
       if (!batch.length) return;
@@ -76,13 +86,13 @@ export default function LivePage() {
     }, FLUSH_MS);
     return () => {
       alive = false;
-      off();
+      off?.();
       clearInterval(flush);
     };
   }, []);
 
   const allComponents = useMemo(() => {
-    const s = new Set<string>(["client", "planner", "proxies", "backfill", "session", "stats"]);
+    const s = new Set<string>(["client", "scheduler", "feed", "backfill", "catalogs", "stats", "scraper"]);
     for (const l of state.lines) s.add(l.component);
     return [...s].sort();
   }, [state.lines]);

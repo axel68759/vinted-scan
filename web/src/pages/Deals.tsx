@@ -7,7 +7,7 @@ import { Card, Empty, LoadState, PageHeader } from "../components/ui";
 import { Segmented } from "../components/Segmented";
 import { CatalogSelect } from "../components/CatalogSelect";
 import { ExternalLink, ItemPhoto } from "../components/ItemPhoto";
-import { formatCents, formatGap, formatInt, formatRelative } from "../lib/format";
+import { formatCents, formatGap, formatInt, formatRelative, shortPath } from "../lib/format";
 
 const RATIOS = [
   { value: "0.4", label: "≤ 40 %" },
@@ -55,7 +55,7 @@ function DealCard({ d, now }: { d: Deal; now: number }) {
         </div>
         <h2 className="deal-title">{d.title}</h2>
         <p className="deal-meta">
-          {d.brand} · {d.condition} · {d.size}
+          {[d.brand, d.condition, d.size].filter(Boolean).join(" · ")}
         </p>
         <div className="deal-prices">
           <strong className="deal-price">{formatCents(d.price_cents)}</strong>
@@ -65,8 +65,8 @@ function DealCard({ d, now }: { d: Deal; now: number }) {
           <span className="deal-bar-fill" style={{ width: `${barPct}%` }} />
           <span className="deal-bar-median" />
         </div>
-        <p className="deal-group muted" title={d.catalog_path}>
-          {d.catalog_path.split(" > ").slice(-2).join(" › ")} · groupe de {formatInt(d.group_n)}
+        <p className="deal-group muted" title={d.catalog_path ?? undefined}>
+          {shortPath(d.catalog_path)} · groupe de {formatInt(d.group_n)}
         </p>
         <ExternalLink href={d.url} className="deal-link">
           Voir sur Vinted <ExternalIcon size={14} aria-hidden="true" />

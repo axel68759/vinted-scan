@@ -46,7 +46,7 @@ export function liveReducer(state: LiveState, action: LiveAction): LiveState {
   switch (action.type) {
     case "seed": {
       const ordered = [...action.events].sort((a, b) => a.id - b.id);
-      const known = new Set(state.lines.map((l) => l.id));
+      const known = new Set([...state.lines, ...state.pending].map((l) => l.id));
       const older = ordered.filter((e) => !known.has(e.id) && e.id <= state.lastId);
       const newer = fresh(ordered, state.lastId);
       const merged = [...older, ...state.lines, ...newer].sort((a, b) => a.id - b.id);

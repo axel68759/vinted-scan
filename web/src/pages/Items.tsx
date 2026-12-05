@@ -6,7 +6,7 @@ import { useNow } from "../hooks/useNow";
 import { Card, Empty, LoadState, PageHeader } from "../components/ui";
 import { CatalogSelect } from "../components/CatalogSelect";
 import { ExternalLink, ItemPhoto } from "../components/ItemPhoto";
-import { formatCents, formatInt, formatRelative } from "../lib/format";
+import { formatCents, formatInt, formatRelative, shortPath } from "../lib/format";
 
 const PAGE = 50;
 const SORTS: { value: ItemsSort; label: string }[] = [
@@ -152,8 +152,8 @@ export default function ItemsPage() {
                         </ExternalLink>
                         <span className="muted item-brand">{it.brand}</span>
                       </td>
-                      <td className="muted" title={it.catalog_path}>
-                        {it.catalog_path.split(" > ").slice(-2).join(" › ")}
+                      <td className="muted" title={it.catalog_path ?? undefined}>
+                        {shortPath(it.catalog_path)}
                       </td>
                       <td>{it.size}</td>
                       <td>{it.condition}</td>

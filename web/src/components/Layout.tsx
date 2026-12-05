@@ -1,5 +1,6 @@
 import { Suspense } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { BadgePercent, ChartColumn, LayoutDashboard, Network, Radar, ScrollText, Tags } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import { THEMES, THEME_IDS, type ThemeId } from "../theme/themes";
@@ -46,6 +47,7 @@ function ThemeSwitcher() {
 }
 
 export function Layout() {
+  const location = useLocation();
   const mock = isMock();
   return (
     <div className="app">
@@ -79,9 +81,11 @@ export function Layout() {
         </div>
       </nav>
       <main id="contenu" className="main">
-        <Suspense fallback={<LoadState />}>
-          <Outlet />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<LoadState />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </main>
     </div>
   );
