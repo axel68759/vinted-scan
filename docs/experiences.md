@@ -91,3 +91,34 @@ Une entrée par prototypage (skill `prototyper`). Les critères sont écrits **a
   - vinted.fr montre aussi des annonces d'autres pays (titres en espagnol, néerlandais, allemand, italien).
 - Maintien : à refaire sur 7 jours de données réelles avec les proxies d'Axel (critère 9). Revoir les seuils si plus de 3 suspectes sur 25 réapparaissent, ou si la regex exclut à tort plus de 20 % de ses titres.
 - Coût : un seul agent, requêtes SQL sur les données du run réel, sans option lancée en parallèle.
+
+## 2026-12-05 — Débit toléré par Vinted depuis le VPS (IPv6)
+
+**Question.** IPRoyal résidentiel coûte trop cher (environ 38 Ko par page, soit 15 à 20 Go par jour à 4,6 à 6 req/s). Le VPS peut-il aller plus vite que 1 req/s, et son bloc IPv6 /64 peut-il servir de « proxies » gratuits ?
+
+**Critères, écrits avant la mesure** (les scripts de mesure sont sur le VPS dans `~/vscan-experiences/ipv6-test/`, hors dépôt) :
+- *Par adresse ou par /64* : A, une adresse seule, débit en paliers de 1, 2, 4 et 8 req/s pendant 90 s chacun, jusqu'à au moins 3 refus. B, N adresses du même /64 à T/2 chacune (T = seuil de A). Si B ne reçoit aucun refus, les limites s'appliquent par adresse ; si B est bridé, elles s'appliquent par /64.
+- *Endurance* : un palier tient si moins de 1 % de refus sur le palier et aucune minute au-dessus de 5 %.
+
+**Résultats.**
+| Test | Requêtes | Refus | Verdict |
+|---|---|---|---|
+| A, 1 → 8 req/s (90 s par palier), adresse `::a1` | 1 350 | 0 | jamais bloquée : seuil T introuvable jusqu'à 8 req/s |
+| B, 9 adresses × 8 req/s (72 req/s), 180 s | 12 960 | 10 652 (429) | environ 12,8 req/s acceptées au total : **la limite n'est pas par adresse**, elle est partagée au moins au niveau du /64 (l'échelle exacte n'est pas mesurée) |
+| Endurance à 4 req/s, 30 min, adresse `::a3` | 7 200 | 0 | tient |
+| Endurance à 6 req/s, 30 min, adresse `::a3` | 10 800 | 0 | tient |
+
+Limites de la mesure :
+- faute de seuil T mesuré, B a tourné à 8 req/s par adresse au lieu de T/2 ;
+- A n'a été testée à 8 req/s que 90 s, alors que B a duré 180 s ;
+- B a démarré juste après A sur le même /64, donc un compteur cumulé ne peut pas être exclu ;
+- aucun autre /64 n'a été testé, donc une limite par /48, par machine ou par réseau donnerait le même résultat.
+
+Ce qui reste sûr : plusieurs adresses du même bloc ne s'additionnent pas.
+Les 29 premières minutes de chaque palier d'endurance sont journalisées minute par minute ; la dernière n'apparaît que dans le total du palier, qui est aussi à 0 refus.
+
+**Décisions.**
+- **Écarté** : utiliser plusieurs adresses du /64 comme proxies. Elles partagent une même limite (environ 13 req/s au total mesurés), donc le gain reste faible.
+- **Retenu** : une adresse IPv6 du VPS a tenu 6 req/s pendant 30 min. On accélère la production avec un régulateur piloté par le retard, et un arrêt sur blocages répétés (chantier `debit-adaptatif`, `docs/contrats/debit-adaptatif.md`). Limite dure **proposée** : 4 req/s (marge sous 6), à valider par Axel avant la mise en production.
+- **À vérifier en production** : ces mesures portent sur l'IPv6, alors que la production sort en IPv4. Le régulateur n'empêche pas les blocages, il les borne : au premier, il ralentit et retire le rattrapage du retard ; au second, il arrête le scraper.
+- **Coût** : environ 1 Go de trafic sur le VPS (inclus dans ses 20 To), aucune dépense.
