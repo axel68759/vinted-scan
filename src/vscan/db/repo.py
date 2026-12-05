@@ -172,4 +172,10 @@ async def upsert_catalogs(conn: asyncpg.Connection | asyncpg.Pool, cats: dict[in
         [c.is_leaf for c in vals],
         [c.path for c in vals],
     )
+    # Catégories disparues de l'arbre : gardées (des annonces y renvoient) mais plus balayées.
+    await conn.execute(
+        "UPDATE catalogs SET is_leaf = false, updated_at = now()"
+        " WHERE is_leaf AND NOT (id = ANY($1::int[]))",
+        [c.id for c in vals],
+    )
     return len(vals)

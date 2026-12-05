@@ -85,3 +85,12 @@ async def test_hostile_text_is_stored(clean: asyncpg.Pool) -> None:
     assert it is not None
     assert (await upsert_items(clean, [it], source="feed")).new == 1
     assert await clean.fetchval("SELECT title FROM items WHERE id = 5") == "ab?c"
+
+
+async def test_catalogs_missing_from_tree_stop_being_leaves(clean: asyncpg.Pool) -> None:
+    a = Catalog(1, "A", None, None, 0, "A")
+    b = Catalog(2, "B", None, None, 0, "B")
+    await upsert_catalogs(clean, {1: a, 2: b})
+    await upsert_catalogs(clean, {1: a})
+    rows = await clean.fetch("SELECT id, is_leaf FROM catalogs ORDER BY id")
+    assert [(r["id"], r["is_leaf"]) for r in rows] == [(1, True), (2, False)]

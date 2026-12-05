@@ -147,9 +147,15 @@ class Scheduler:
             if c.catalog_id is not None and c.catalog_id not in keep and k not in self.in_flight
         ]
         if gone and leaves:
-            await self.db.execute("DELETE FROM scrape_cursors WHERE key = ANY($1::text[])", gone)
-            for k in gone:
-                del self.cursors[k]
+            # Retirés de la mémoire avant l'attente : aucun worker ne peut les prendre entre-temps.
+            removed = {k: self.cursors.pop(k) for k in gone}
+            try:
+                await self.db.execute(
+                    "DELETE FROM scrape_cursors WHERE key = ANY($1::text[])", gone
+                )
+            except BaseException:
+                self.cursors.update(removed)
+                raise
             log.info("scheduler.cursors_removed", removed=len(gone))
         new: list[Cursor] = []
         if GLOBAL_KEY not in self.cursors:
