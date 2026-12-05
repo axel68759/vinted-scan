@@ -233,7 +233,7 @@ async def events_stream(
                     async for ev_id, data in catch_up(sent):
                         sent = ev_id
                         yield sse("log", data, ev_id)
-                    yield sse("ping", "{}")
+                    yield sse("ping", "{}", sent)
                     continue
                 try:
                     ev_id = int(json.loads(payload).get("id", 0))
