@@ -28,9 +28,9 @@ INSERT INTO items AS i (
     seller_id, seller_business, url, photo_url, favourite_count, view_count, promoted, source
 )
 SELECT * FROM unnest(
-    $1::bigint[], $2::text[], $3::int[], $4::int[], $5::text[], $6::text[], $7::text[],
-    $8::text[], $9::int[], $10::bigint[], $11::bool[], $12::text[], $13::text[], $14::int[],
-    $15::int[], $16::bool[], $17::text[]
+    $1::bigint[], $2::text[], $3::bigint[], $4::bigint[], $5::text[], $6::text[], $7::text[],
+    $8::text[], $9::int[], $10::bigint[], $11::bool[], $12::text[], $13::text[], $14::bigint[],
+    $15::bigint[], $16::bool[], $17::text[]
 )
 ON CONFLICT (id) DO UPDATE SET
     title = EXCLUDED.title,
@@ -65,7 +65,7 @@ async def upsert_items(
         uniq[it.id] = it
     if not uniq:
         return UpsertResult([], 0, 0)
-    rows = list(uniq.values())
+    rows = sorted(uniq.values(), key=lambda r: r.id)
     ids = [r.id for r in rows]
     if isinstance(conn, asyncpg.Pool):
         async with conn.acquire() as c:
@@ -81,11 +81,17 @@ async def _upsert(
     catalog_id: int | None,
 ) -> UpsertResult:
     async with conn.transaction():
-        # Verrou des lignes existantes : deux upserts concurrents du même id restent cohérents.
+        # Verrou consultatif par id, pris dans l'ordre croissant : deux lots qui partagent des
+        # annonces (même nouvelles, donc sans ligne à verrouiller) s'attendent au lieu de se
+        # compter deux fois ou de s'interbloquer. Les ids d'annonces sont > 0 ; le verrou des
+        # migrations est négatif.
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(id) FROM unnest($1::bigint[]) AS id ORDER BY id", ids
+        )
         prev = {
             r["id"]: r["price_cents"]
             for r in await conn.fetch(
-                "SELECT id, price_cents FROM items WHERE id = ANY($1::bigint[]) FOR UPDATE", ids
+                "SELECT id, price_cents FROM items WHERE id = ANY($1::bigint[])", ids
             )
         }
         await conn.execute(
@@ -116,7 +122,7 @@ async def _upsert(
         if history:
             await conn.execute(
                 "INSERT INTO item_price_history (item_id, price_cents)"
-                " SELECT * FROM unnest($1::bigint[], $2::int[]) ON CONFLICT DO NOTHING",
+                " SELECT * FROM unnest($1::bigint[], $2::bigint[]) ON CONFLICT DO NOTHING",
                 [h[0] for h in history],
                 [h[1] for h in history],
             )

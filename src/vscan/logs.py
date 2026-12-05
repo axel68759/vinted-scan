@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import sys
 from collections.abc import MutableMapping
@@ -109,12 +110,31 @@ class EventSink:
                 batch.append(self.queue.get_nowait())
             try:
                 await write_events(pool, batch)
-            except (asyncpg.PostgresError, OSError) as exc:
+            except Exception as exc:  # la tâche de fond ne doit jamais mourir en silence
                 # Pas de log structuré ici (boucle) : stderr seulement.
                 print(
                     f"event-sink: écriture impossible ({exc!r}), {len(batch)} perdus",
                     file=sys.stderr,
                 )
+
+
+def _jsonable(value: Any) -> Any:
+    """Valeur acceptée par `jsonb` : pas de caractère nul, pas de NaN ni d'infini."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if isinstance(value, dict):
+        return {str(k).replace("\x00", ""): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple | set):
+        return [_jsonable(v) for v in value]
+    return str(value).replace("\x00", "")
+
+
+def to_jsonb_text(data: Any) -> str:
+    return json.dumps(_jsonable(data), allow_nan=False)
 
 
 async def write_events(pool: asyncpg.Pool, batch: list[dict[str, Any]]) -> None:
@@ -129,7 +149,7 @@ async def write_events(pool: asyncpg.Pool, batch: list[dict[str, Any]]) -> None:
             [e["level"] for e in batch],
             [e["component"] for e in batch],
             [e["event"] for e in batch],
-            [json.dumps(e["data"], default=str) for e in batch],
+            [to_jsonb_text(e["data"]) for e in batch],
         )
         for r in rows:
             payload = json.dumps(

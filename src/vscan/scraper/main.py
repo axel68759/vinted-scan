@@ -39,9 +39,12 @@ async def heartbeat(pool: asyncpg.Pool, status: dict[str, Any], interval: float 
 
 async def main(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
-    register_secrets([*settings.proxy_list(), settings.database_url.get_secret_value()])
+    db_password = settings.db_password.get_secret_value()
+    register_secrets(
+        [*settings.proxy_list(), settings.dsn(), *([db_password] if len(db_password) >= 8 else [])]
+    )
     setup_logging(settings.log_level)
-    pool = await connect_pool(settings.database_url.get_secret_value(), max_size=8)
+    pool = await connect_pool(settings.dsn(), max_size=8)
     async with pool.acquire() as conn:
         applied = await migrate(conn)
     SINK.start(pool)

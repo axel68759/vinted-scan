@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from urllib.parse import quote
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,7 +12,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="VSCAN_", env_file=".env", extra="ignore")
 
-    database_url: SecretStr = SecretStr("postgresql://vscan:vscan@localhost:5432/vscan")
+    # Soit une URL complète, soit les morceaux (le mot de passe est alors encodé pour l'URL :
+    # un mot de passe avec « / », « @ » ou « : » ne casse pas la connexion).
+    database_url: SecretStr | None = None
+    db_host: str = "localhost"
+    db_port: int = 5432
+    db_user: str = "vscan"
+    db_password: SecretStr = SecretStr("vscan")
+    db_name: str = "vscan"
 
     # Cibles Vinted (surchargées par le faux serveur en test).
     vinted_web_url: str = "https://www.vinted.fr"
@@ -55,6 +63,14 @@ class Settings(BaseSettings):
     web_dist: str = "web/dist"
 
     log_level: str = "INFO"
+
+    def dsn(self) -> str:
+        if self.database_url is not None:
+            return self.database_url.get_secret_value()
+        user = quote(self.db_user, safe="")
+        pwd = quote(self.db_password.get_secret_value(), safe="")
+        name = quote(self.db_name, safe="")
+        return f"postgresql://{user}:{pwd}@{self.db_host}:{self.db_port}/{name}"
 
     def proxy_list(self) -> list[str]:
         raw = self.proxy_urls.get_secret_value()

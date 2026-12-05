@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -24,7 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
-        app.state.pool = await connect_pool(settings.database_url.get_secret_value(), max_size=10)
+        app.state.pool = await connect_pool(settings.dsn(), max_size=10)
         try:
             yield
         finally:
@@ -49,7 +49,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str) -> FileResponse:
-            # Le routeur du dashboard est côté client : toute URL inconnue rend index.html.
+            # Le routeur du dashboard est côté client : toute URL inconnue rend index.html,
+            # sauf sous /api où une route inconnue doit rester un 404.
+            if path == "api" or path.startswith("api/"):
+                raise HTTPException(status_code=404)
             target = (dist / path).resolve()
             if path and target.is_file() and target.is_relative_to(dist):
                 return FileResponse(target)

@@ -68,3 +68,19 @@ def test_full_tree_fixture_counts() -> None:
     for c in cats.values():
         for child in c.children:
             assert cats[child].parent_id == c.id and cats[child].depth == c.depth + 1
+
+
+def test_bad_ids_and_prices_lose_one_item_not_the_page() -> None:
+    page = parse_items_page(
+        {
+            "items": [
+                {"id": "²", "title": "a", "price": {"amount": "1"}},
+                {"id": -5, "title": "b", "price": {"amount": "1"}},
+                {"id": 7, "title": "c", "price": {"amount": "1e30"}},
+                {"id": 8, "title": "ok", "price": {"amount": "2"}, "user": {"id": 3}},
+            ]
+        }
+    )
+    assert [i.id for i in page.items] == [8] and page.skipped == 3
+    # Sans champ `business`, on ne sait pas : None (ne pas écraser une valeur connue).
+    assert page.items[0].seller_business is None

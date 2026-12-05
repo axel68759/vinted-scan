@@ -14,8 +14,8 @@ CREATE TABLE catalogs (
 CREATE TABLE items (
     id                 bigint PRIMARY KEY,
     title              text NOT NULL,
-    price_cents        integer NOT NULL,
-    total_price_cents  integer,
+    price_cents        bigint  NOT NULL,
+    total_price_cents  bigint ,
     currency           text NOT NULL DEFAULT 'EUR',
     brand              text,
     size               text,
@@ -25,8 +25,8 @@ CREATE TABLE items (
     seller_business    boolean,
     url                text NOT NULL,
     photo_url          text,
-    favourite_count    integer,
-    view_count         integer,
+    favourite_count    bigint ,
+    view_count         bigint ,
     promoted           boolean NOT NULL DEFAULT false,
     source             text NOT NULL,
     first_seen_at      timestamptz NOT NULL DEFAULT now(),
@@ -38,7 +38,7 @@ CREATE INDEX items_title_fts_idx ON items USING gin (to_tsvector('simple', title
 
 CREATE TABLE item_price_history (
     item_id      bigint NOT NULL,
-    price_cents  integer NOT NULL,
+    price_cents  bigint NOT NULL,
     seen_at      timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (item_id, seen_at)
 );
@@ -118,9 +118,9 @@ CREATE TABLE market_stats (
     brand         text NOT NULL,
     condition     text NOT NULL,
     n             integer NOT NULL,
-    p25_cents     integer NOT NULL,
-    median_cents  integer NOT NULL,
-    p75_cents     integer NOT NULL,
+    p25_cents     bigint  NOT NULL,
+    median_cents  bigint  NOT NULL,
+    p75_cents     bigint  NOT NULL,
     computed_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (catalog_id, brand, condition)
 );

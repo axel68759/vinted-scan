@@ -13,7 +13,7 @@ MAX_AGE_S = 90
 
 
 async def check() -> bool:
-    conn = await asyncpg.connect(get_settings().database_url.get_secret_value(), timeout=4)
+    conn = await asyncpg.connect(get_settings().dsn(), timeout=4)
     try:
         age = await conn.fetchval(
             "SELECT extract(epoch FROM now() - last_beat_at) FROM scraper_heartbeat WHERE id = 1"

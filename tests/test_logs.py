@@ -48,3 +48,22 @@ def test_module_level_logger_outputs_json(capsys: object) -> None:
     out = capsys.readouterr().out.strip().splitlines()[-1]  # type: ignore[attr-defined]
     rec = json.loads(out)
     assert rec["event"] == "json.check" and rec["component"] == "scraper" and rec["level"] == "info"
+
+
+async def test_sink_survives_nan_nul_and_db_errors(clean: asyncpg.Pool) -> None:
+    from vscan.logs import write_events
+
+    await write_events(
+        clean,
+        [
+            {
+                "ts": __import__("datetime").datetime.now(__import__("datetime").UTC),
+                "level": "info",
+                "component": "t",
+                "event": "weird",
+                "data": {"x": float("nan"), "s": "a\x00b"},
+            }
+        ],
+    )
+    row = await clean.fetchrow("SELECT data FROM scrape_events WHERE event = 'weird'")
+    assert row is not None and json.loads(row["data"]) == {"x": "nan", "s": "ab"}

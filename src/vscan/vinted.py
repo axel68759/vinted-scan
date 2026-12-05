@@ -70,16 +70,22 @@ def money_to_cents(value: Any) -> int | None:
         return None
     if not dec.is_finite() or dec < 0:
         return None
-    return int((dec * 100).to_integral_value())
+    cents = int((dec * 100).to_integral_value())
+    return cents if cents <= MAX_PRICE_CENTS else None
+
+
+_INT_MAX = 2**63 - 1  # bigint Postgres
+MAX_PRICE_CENTS = 10**11  # 1 milliard d'euros : au-delà, l'annonce est jugée illisible
 
 
 def _opt_int(value: Any) -> int | None:
+    """Entier positif ou nul tenant dans un bigint, sinon None (`"²"`, `-1`, `True`…)."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, int):
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    if isinstance(value, int) and 0 <= value <= _INT_MAX:
         return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
     return None
 
 
@@ -157,7 +163,11 @@ def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> I
         condition=condition or (str(raw["status"]) if raw.get("status") else None),
         # Données personnelles minimales : id numérique du vendeur, pas de pseudo.
         seller_id=_opt_int(user.get("id")) if isinstance(user, dict) else None,
-        seller_business=bool(user.get("business")) if isinstance(user, dict) else None,
+        seller_business=(
+            user["business"]
+            if isinstance(user, dict) and isinstance(user.get("business"), bool)
+            else None
+        ),
         url=url,
         photo_url=photo_url,
         favourite_count=_opt_int(raw.get("favourite_count")),

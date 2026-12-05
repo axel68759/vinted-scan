@@ -49,3 +49,25 @@ async def test_upsert_catalogs(clean: asyncpg.Pool) -> None:
     assert await upsert_catalogs(clean, cats) == 2
     rows = await clean.fetch("SELECT id, is_leaf FROM catalogs ORDER BY id")
     assert [(r["id"], r["is_leaf"]) for r in rows] == [(1, False), (2, True)]
+
+
+async def test_concurrent_upserts_of_same_new_items(clean: asyncpg.Pool) -> None:
+    """Deux lots simultanés avec les mêmes annonces nouvelles, dans l'ordre inverse :
+    pas d'interblocage, chaque annonce comptée une seule fois comme nouvelle."""
+    import asyncio
+
+    a = [item(i) for i in range(100, 160)]
+    b = list(reversed(a))
+    for _ in range(5):
+        await clean.execute("TRUNCATE items, item_price_history")
+        r1, r2 = await asyncio.gather(
+            upsert_items(clean, a, source="feed"), upsert_items(clean, b, source="feed")
+        )
+        assert r1.new + r2.new == 60 and r1.updated + r2.updated == 60
+        assert await clean.fetchval("SELECT count(*) FROM item_price_history") == 60
+
+
+async def test_huge_price_fits(clean: asyncpg.Pool) -> None:
+    r = await upsert_items(clean, [item(1, price=2_500_000_000)], source="feed")
+    assert r.new == 1
+    assert await clean.fetchval("SELECT price_cents FROM items WHERE id = 1") == 2_500_000_000

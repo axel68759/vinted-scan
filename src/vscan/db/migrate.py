@@ -10,7 +10,9 @@ import asyncpg
 from vscan.config import get_settings
 from vscan.db import Conn
 
-_LOCK_ID = 7_314_221  # verrou consultatif : deux processus ne migrent pas en même temps
+# Verrou consultatif : deux processus ne migrent pas en même temps. Négatif pour ne jamais
+# croiser les verrous par id d'annonce (positifs) de repo.upsert_items.
+_LOCK_ID = -7_314_221
 
 
 def _migrations() -> list[tuple[str, str]]:
@@ -43,7 +45,7 @@ async def migrate(conn: Conn) -> list[str]:
 
 
 async def _main() -> None:
-    conn = await asyncpg.connect(get_settings().database_url.get_secret_value())
+    conn = await asyncpg.connect(get_settings().dsn())
     try:
         applied = await migrate(conn)
         print(f"migrations appliquées : {applied or 'aucune'}")
