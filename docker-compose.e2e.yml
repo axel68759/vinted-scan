@@ -5,6 +5,8 @@
 x-e2e: &e2e
   build: { context: ., target: e2e }
   image: vscan-e2e:latest
+  # Un vrai .env (proxies d'Axel…) ne doit jamais entrer dans la pile e2e.
+  env_file: !reset []
 
 x-scraper-env: &scraper-env
   VSCAN_DB_HOST: db
