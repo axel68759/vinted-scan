@@ -1,0 +1,70 @@
+"""Configuration lue depuis l'environnement (et `.env`). Aucun secret en dur."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="VSCAN_", env_file=".env", extra="ignore")
+
+    database_url: SecretStr = SecretStr("postgresql://vscan:vscan@localhost:5432/vscan")
+
+    # Cibles Vinted (surchargées par le faux serveur en test).
+    vinted_web_url: str = "https://www.vinted.fr"
+    vinted_api_url: str = "https://api.vinted.fr"
+    locale: str = "fr-FR"
+    impersonate: str = "chrome"
+
+    # Proxies : une URL par ligne ou séparées par des virgules. Vide = connexion directe.
+    proxy_urls: SecretStr = SecretStr("")
+    proxy_file: str | None = None
+
+    # Débit par proxy (secondes entre deux requêtes), adaptatif entre min et max.
+    proxy_interval_s: float = 2.0
+    proxy_interval_min_s: float = 1.0
+    proxy_interval_max_s: float = 30.0
+    proxy_cooldown_base_s: float = 30.0
+    proxy_cooldown_max_s: float = 900.0
+    request_timeout_s: float = 20.0
+
+    per_page: int = 96
+    # Vinted plafonne une recherche à 960 résultats (10 pages de 96).
+    pagination_cap: int = 960
+    global_feed_interval_s: float = 20.0
+    global_feed_max_pages: int = 3
+    catalog_feed_max_pages: int = 3
+    catalog_feed_min_interval_s: float = 120.0
+    backfill_enabled: bool = True
+    backfill_max_price_cents: int = 100_000
+    catalog_refresh_interval_s: float = 6 * 3600
+    catalog_ids: list[int] = Field(default_factory=list)  # vide = toutes les feuilles
+
+    events_retention_days: int = 3
+    metrics_retention_days: int = 30
+    stats_interval_s: float = 600.0
+    stats_window_days: int = 30
+    deals_min_group_size: int = 20
+    deals_max_ratio: float = 0.6  # prix <= 60 % de la médiane du groupe
+
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+    web_dist: str = "web/dist"
+
+    log_level: str = "INFO"
+
+    def proxy_list(self) -> list[str]:
+        raw = self.proxy_urls.get_secret_value()
+        if self.proxy_file:
+            with open(self.proxy_file, encoding="utf-8") as fh:
+                raw += "\n" + fh.read()
+        parts = [p.strip() for chunk in raw.splitlines() for p in chunk.split(",")]
+        return [p for p in parts if p and not p.startswith("#")]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,228 @@
+"""Lecture des réponses Vinted : annonces (`/svc-catalogue/items`) et arbre des catégories.
+
+Formats observés le 2026-12-05 (voir docs/vinted-api.md). Le parsing est tolérant :
+une annonce mal formée est ignorée (et comptée), jamais fatale.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    id: int
+    title: str
+    price_cents: int
+    currency: str
+    total_price_cents: int | None
+    brand: str | None
+    size: str | None
+    condition: str | None
+    seller_id: int | None
+    seller_business: bool | None
+    url: str
+    photo_url: str | None
+    favourite_count: int | None
+    view_count: int | None
+    promoted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    items: list[Item]
+    current_page: int
+    total_pages: int
+    total_entries: int
+    per_page: int
+    skipped: int = 0
+
+
+@dataclass(slots=True)
+class Catalog:
+    id: int
+    title: str
+    url: str | None
+    parent_id: int | None
+    depth: int
+    path: str
+    children: list[int] = field(default_factory=list)
+
+    @property
+    def is_leaf(self) -> bool:
+        return not self.children
+
+
+def money_to_cents(value: Any) -> int | None:
+    """`{"amount": "13.00"}`, `"13.0"` ou `13` -> 1300. None si illisible."""
+    if isinstance(value, dict):
+        value = value.get("amount")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not dec.is_finite() or dec < 0:
+        return None
+    return int((dec * 100).to_integral_value())
+
+
+def _opt_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _labels(raw: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Marque, taille, état depuis `item_box` (le format API n'a plus de champs dédiés)."""
+    box = raw.get("item_box") or {}
+    label = str(box.get("accessibility_label") or "")
+    first = box.get("first_line")
+    second = str(box.get("second_line") or "")
+    has_brand = bool(re.search(r",\s*(marque|brand)\s*:", label, re.IGNORECASE))
+    has_condition = bool(re.search(r",\s*(état|condition)\s*:", label, re.IGNORECASE))
+    has_size = bool(re.search(r",\s*(taille|size)\s*:", label, re.IGNORECASE))
+    brand = (str(first).strip() or None) if (has_brand and first) else None
+    parts = [p.strip() for p in second.split("·") if p.strip()] if second else []
+    size: str | None = None
+    condition: str | None = None
+    if has_size and has_condition and len(parts) >= 2:
+        size, condition = parts[0], parts[-1]
+    elif has_condition and parts:
+        condition = parts[-1]
+    elif has_size and parts:
+        size = parts[0]
+    # Repli si le libellé d'accessibilité est absent : convention « taille · état ».
+    if not label and parts:
+        if len(parts) >= 2:
+            size, condition = parts[0], parts[-1]
+        else:
+            condition = parts[0]
+    return brand, size, condition
+
+
+def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> Item | None:
+    item_id = _opt_int(raw.get("id"))
+    price = money_to_cents(raw.get("price"))
+    title = raw.get("title")
+    if item_id is None or price is None or not isinstance(title, str):
+        return None
+    price_obj = raw.get("price")
+    currency = (
+        str(price_obj.get("currency_code") or "EUR") if isinstance(price_obj, dict) else "EUR"
+    )
+    url = str(raw.get("url") or f"/items/{item_id}")
+    if url.startswith("/"):
+        url = web_url.rstrip("/") + url
+    photo = raw.get("photo") or {}
+    photo_url: str | None = None
+    if isinstance(photo, dict):
+        thumbs = photo.get("thumbnails") or []
+        for t in thumbs:
+            if isinstance(t, dict) and t.get("type") == "thumb310x430" and t.get("url"):
+                photo_url = str(t["url"])
+                break
+        photo_url = photo_url or (str(photo["url"]) if photo.get("url") else None)
+    user = raw.get("user") or {}
+    brand, size, condition = _labels(raw)
+    return Item(
+        id=item_id,
+        title=title.strip(),
+        price_cents=price,
+        currency=currency,
+        total_price_cents=money_to_cents(raw.get("total_item_price")),
+        brand=brand or (str(raw["brand_title"]) if raw.get("brand_title") else None),
+        size=size or (str(raw["size_title"]) if raw.get("size_title") else None),
+        condition=condition or (str(raw["status"]) if raw.get("status") else None),
+        # Données personnelles minimales : id numérique du vendeur, pas de pseudo.
+        seller_id=_opt_int(user.get("id")) if isinstance(user, dict) else None,
+        seller_business=bool(user.get("business")) if isinstance(user, dict) else None,
+        url=url,
+        photo_url=photo_url,
+        favourite_count=_opt_int(raw.get("favourite_count")),
+        view_count=_opt_int(raw.get("view_count")),
+        promoted=bool(raw.get("promoted") or raw.get("is_promoted")),
+    )
+
+
+def parse_items_page(data: dict[str, Any], web_url: str = "https://www.vinted.fr") -> Page:
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list):
+        raise ValueError("réponse sans liste 'items'")
+    items: list[Item] = []
+    skipped = 0
+    seen: set[int] = set()
+    for raw in raw_items:
+        item = parse_item(raw, web_url) if isinstance(raw, dict) else None
+        if item is None or item.id in seen:
+            skipped += 1
+            continue
+        seen.add(item.id)
+        items.append(item)
+    pag = data.get("pagination") or {}
+    return Page(
+        items=items,
+        current_page=_opt_int(pag.get("current_page")) or 1,
+        total_pages=_opt_int(pag.get("total_pages")) or 0,
+        total_entries=_opt_int(pag.get("total_entries")) or 0,
+        per_page=_opt_int(pag.get("per_page")) or len(raw_items),
+        skipped=skipped,
+    )
+
+
+_FLIGHT_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
+
+
+def extract_catalog_tree(html: str) -> list[dict[str, Any]]:
+    """L'arbre des catégories est dans les données Next.js (« flight ») de la page /catalog."""
+    flight = "".join(json.loads(m.group(1)) for m in _FLIGHT_RE.finditer(html))
+    m = re.search(r'"catalogTree"\s*:\s*', flight)
+    if m is None:
+        raise ValueError("catalogTree introuvable dans la page")
+    tree, _ = json.JSONDecoder().raw_decode(flight, m.end())
+    if not isinstance(tree, list):
+        raise ValueError("catalogTree n'est pas une liste")
+    return tree
+
+
+def flatten_catalogs(tree: list[dict[str, Any]]) -> dict[int, Catalog]:
+    out: dict[int, Catalog] = {}
+
+    def walk(node: dict[str, Any], parent: Catalog | None) -> None:
+        cid = _opt_int(node.get("id"))
+        if cid is None or cid in out:
+            return
+        title = str(node.get("title") or cid)
+        cat = Catalog(
+            id=cid,
+            title=title,
+            url=node.get("url"),
+            parent_id=parent.id if parent else None,
+            depth=parent.depth + 1 if parent else 0,
+            path=f"{parent.path} > {title}" if parent else title,
+        )
+        out[cid] = cat
+        if parent:
+            parent.children.append(cid)
+        for child in node.get("catalogs") or []:
+            if isinstance(child, dict):
+                walk(child, cat)
+
+    for root in tree:
+        if isinstance(root, dict):
+            walk(root, None)
+    return out
+
+
+def iter_leaves(catalogs: dict[int, Catalog]) -> Iterator[Catalog]:
+    return (c for c in catalogs.values() if c.is_leaf)

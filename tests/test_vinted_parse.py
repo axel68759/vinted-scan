@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+
+from hypothesis import given
+from hypothesis import strategies as st
+
+from tests.conftest import FIXTURES
+from vscan.vinted import (
+    extract_catalog_tree,
+    flatten_catalogs,
+    iter_leaves,
+    money_to_cents,
+    parse_item,
+    parse_items_page,
+)
+
+
+def test_parse_real_page_fixture() -> None:
+    data = json.loads((FIXTURES / "svc_catalogue_items.json").read_text())
+    page = parse_items_page(data)
+    assert page.total_entries == 960 and page.total_pages == 10 and page.per_page == 96
+    assert len(page.items) == len(data["items"]) and page.skipped == 0
+    first = page.items[0]
+    assert first.id == 11097245802
+    assert first.price_cents == 1300 and first.total_price_cents == 1435
+    assert first.brand == "unicorno"
+    assert first.size == "Taille unique" and first.condition == "Très bon état"
+    assert first.url == "https://www.vinted.fr/items/11097245802-peluche-unicorno-grande-60cm"
+    assert first.photo_url and "310x430" in first.photo_url
+    # Données personnelles minimales : jamais le pseudo.
+    assert "login" not in repr(first) and "anon_" not in repr(first)
+
+
+def test_item_without_brand_uses_no_brand() -> None:
+    data = json.loads((FIXTURES / "svc_catalogue_items.json").read_text())
+    raw = next(i for i in data["items"] if "marque:" not in i["item_box"]["accessibility_label"])
+    item = parse_item(raw)
+    assert item is not None and item.brand is None and item.condition == "Très bon état"
+
+
+def test_malformed_items_are_skipped_not_fatal() -> None:
+    page = parse_items_page(
+        {
+            "items": [
+                {"id": "x"},
+                {"id": 1, "title": "t", "price": "abc"},
+                3,
+                {"id": 2, "title": "ok", "price": {"amount": "1.5"}},
+                {"id": 2, "title": "dup", "price": {"amount": "1.5"}},
+            ]
+        }
+    )
+    assert [i.id for i in page.items] == [2] and page.skipped == 4
+    assert page.items[0].price_cents == 150
+
+
+@given(st.decimals(min_value=0, max_value=10**6, places=2, allow_nan=False))
+def test_money_roundtrip(d: Decimal) -> None:
+    cents = money_to_cents({"amount": f"{d:.2f}"})
+    assert cents is not None and Decimal(cents) / 100 == d.quantize(Decimal("0.01"))
+
+
+@given(st.one_of(st.none(), st.text(), st.booleans(), st.lists(st.integers())))
+def test_money_never_raises(v: object) -> None:
+    out = money_to_cents(v)
+    assert out is None or out >= 0
+
+
+def test_catalog_tree_from_page() -> None:
+    html = (FIXTURES / "catalog_page_min.html").read_text()
+    cats = flatten_catalogs(extract_catalog_tree(html))
+    assert cats[1904].depth == 0 and cats[1904].parent_id is None
+    leaves = list(iter_leaves(cats))
+    assert leaves and all(c.depth > 0 and c.path.startswith("Women > ") for c in leaves)
+
+
+def test_full_tree_fixture_counts() -> None:
+    tree = json.loads((FIXTURES / "catalog_tree.json").read_text())
+    cats = flatten_catalogs(tree)
+    assert len(cats) == 2952
+    assert sum(1 for _ in iter_leaves(cats)) == 2530
+    # Invariant : chaque enfant pointe vers son parent, profondeur = parent + 1.
+    for c in cats.values():
+        for child in c.children:
+            assert cats[child].parent_id == c.id and cats[child].depth == c.depth + 1

@@ -1,0 +1,185 @@
+"""Logs structurés : JSON sur stdout, et copie des événements en base pour le flux live.
+
+Chaque événement a un `component` (client, proxies, scheduler, feed, backfill, stats, api…),
+un nom (`request.ok`, `proxy.cooldown`…) et des champs libres. Les événements de niveau
+INFO et plus sont aussi écrits dans `scrape_events` et annoncés par `NOTIFY vscan_events`
+pour que l'API les pousse en SSE au dashboard.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import sys
+from collections.abc import MutableMapping
+from datetime import UTC, datetime
+from typing import Any
+
+import asyncpg
+import structlog
+
+NOTIFY_CHANNEL = "vscan_events"
+_LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
+_CRED_RE = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@", re.IGNORECASE)
+_NOTIFY_MAX = 7000  # limite Postgres : 8000 octets par payload
+
+
+def scrub(value: Any) -> Any:
+    """Retire les identifiants de toute URL (`http://user:pass@host` -> `http://***@host`)."""
+    if isinstance(value, str):
+        return _CRED_RE.sub(r"\g<scheme>***@", value)
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [scrub(v) for v in value]
+    return value
+
+
+def _scrub_processor(
+    _: Any, __: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    for k, v in list(event_dict.items()):
+        event_dict[k] = scrub(v)
+    return event_dict
+
+
+class EventSink:
+    """File d'événements vers Postgres, vidée par lots. Ne bloque jamais l'appelant."""
+
+    def __init__(self, maxsize: int = 10_000) -> None:
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
+        self.dropped = 0
+        self._task: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def push(self, event: dict[str, Any]) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._put(event)
+        else:
+            loop.call_soon_threadsafe(self._put, event)
+
+    def _put(self, event: dict[str, Any]) -> None:
+        try:
+            self.queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self.dropped += 1
+
+    def start(self, pool: asyncpg.Pool, flush_interval: float = 0.5) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._task = asyncio.create_task(self._run(pool, flush_interval), name="event-sink")
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+        self._loop = None
+
+    async def _run(self, pool: asyncpg.Pool, flush_interval: float) -> None:
+        while True:
+            first = await self.queue.get()
+            batch = [first]
+            await asyncio.sleep(flush_interval)
+            while not self.queue.empty() and len(batch) < 1000:
+                batch.append(self.queue.get_nowait())
+            try:
+                await write_events(pool, batch)
+            except (asyncpg.PostgresError, OSError) as exc:
+                # Pas de log structuré ici (boucle) : stderr seulement.
+                print(
+                    f"event-sink: écriture impossible ({exc!r}), {len(batch)} perdus",
+                    file=sys.stderr,
+                )
+
+
+async def write_events(pool: asyncpg.Pool, batch: list[dict[str, Any]]) -> None:
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            """
+            INSERT INTO scrape_events (ts, level, component, event, data)
+            SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::jsonb[])
+            RETURNING id, ts, level, component, event, data
+            """,
+            [e["ts"] for e in batch],
+            [e["level"] for e in batch],
+            [e["component"] for e in batch],
+            [e["event"] for e in batch],
+            [json.dumps(e["data"], default=str) for e in batch],
+        )
+        for r in rows:
+            payload = json.dumps(
+                {
+                    "id": r["id"],
+                    "ts": r["ts"].isoformat(),
+                    "level": r["level"],
+                    "component": r["component"],
+                    "event": r["event"],
+                    "data": json.loads(r["data"]) if isinstance(r["data"], str) else r["data"],
+                },
+                default=str,
+            )
+            if len(payload.encode()) > _NOTIFY_MAX:
+                payload = json.dumps({"id": r["id"], "truncated": True})
+            await conn.execute("SELECT pg_notify($1, $2)", NOTIFY_CHANNEL, payload)
+
+
+SINK = EventSink()
+
+
+def _sink_processor(
+    _: Any, method: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    level = event_dict.get("level", method)
+    if _LEVELS.get(str(level), 20) >= 20:
+        data = {
+            k: v
+            for k, v in event_dict.items()
+            if k not in {"event", "level", "timestamp", "component"}
+        }
+        SINK.push(
+            {
+                "ts": datetime.now(UTC),
+                "level": str(level),
+                "component": str(event_dict.get("component", "app")),
+                "event": str(event_dict.get("event", "")),
+                "data": data,
+            }
+        )
+    return event_dict
+
+
+def setup_logging(level: str = "INFO", *, persist: bool = True) -> None:
+    lvl = logging.getLevelNamesMapping().get(level.upper(), logging.INFO)
+    processors: list[Any] = [
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso", utc=True),
+        _scrub_processor,
+    ]
+    if persist:
+        processors.append(_sink_processor)
+    processors += [
+        structlog.processors.format_exc_info,
+        structlog.processors.JSONRenderer(default=str),
+    ]
+    structlog.configure(
+        processors=processors,
+        wrapper_class=structlog.make_filtering_bound_logger(lvl),
+        logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
+        cache_logger_on_first_use=False,
+    )
+
+
+def get_logger(component: str) -> Any:
+    # Paresseux : la configuration est lue au premier appel, pas à l'import du module.
+    return structlog.get_logger(component=component)

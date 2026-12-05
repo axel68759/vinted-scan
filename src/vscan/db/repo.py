@@ -1,0 +1,149 @@
+"""Écritures et lectures partagées par le scraper et l'API."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import asyncpg
+
+from vscan.db import Conn
+from vscan.vinted import Catalog, Item
+
+
+@dataclass(frozen=True, slots=True)
+class UpsertResult:
+    new_ids: list[int]
+    updated: int
+    price_changed: int
+
+    @property
+    def new(self) -> int:
+        return len(self.new_ids)
+
+
+_UPSERT_SQL = """
+INSERT INTO items AS i (
+    id, title, price_cents, total_price_cents, currency, brand, size, condition, catalog_id,
+    seller_id, seller_business, url, photo_url, favourite_count, view_count, promoted, source
+)
+SELECT * FROM unnest(
+    $1::bigint[], $2::text[], $3::int[], $4::int[], $5::text[], $6::text[], $7::text[],
+    $8::text[], $9::int[], $10::bigint[], $11::bool[], $12::text[], $13::text[], $14::int[],
+    $15::int[], $16::bool[], $17::text[]
+)
+ON CONFLICT (id) DO UPDATE SET
+    title = EXCLUDED.title,
+    price_cents = EXCLUDED.price_cents,
+    total_price_cents = EXCLUDED.total_price_cents,
+    currency = EXCLUDED.currency,
+    brand = COALESCE(EXCLUDED.brand, i.brand),
+    size = COALESCE(EXCLUDED.size, i.size),
+    condition = COALESCE(EXCLUDED.condition, i.condition),
+    catalog_id = COALESCE(EXCLUDED.catalog_id, i.catalog_id),
+    seller_id = COALESCE(EXCLUDED.seller_id, i.seller_id),
+    seller_business = COALESCE(EXCLUDED.seller_business, i.seller_business),
+    url = EXCLUDED.url,
+    photo_url = COALESCE(EXCLUDED.photo_url, i.photo_url),
+    favourite_count = COALESCE(EXCLUDED.favourite_count, i.favourite_count),
+    view_count = COALESCE(EXCLUDED.view_count, i.view_count),
+    promoted = EXCLUDED.promoted,
+    last_seen_at = now()
+"""
+
+
+async def upsert_items(
+    conn: asyncpg.Connection | asyncpg.Pool,
+    items: Sequence[Item],
+    *,
+    source: str,
+    catalog_id: int | None = None,
+) -> UpsertResult:
+    """Insère ou met à jour un lot d'annonces. Idempotent : rejouer le même lot ne crée rien."""
+    uniq: dict[int, Item] = {}
+    for it in items:
+        uniq[it.id] = it
+    if not uniq:
+        return UpsertResult([], 0, 0)
+    rows = list(uniq.values())
+    ids = [r.id for r in rows]
+    if isinstance(conn, asyncpg.Pool):
+        async with conn.acquire() as c:
+            return await _upsert(c, rows, ids, source, catalog_id)
+    return await _upsert(conn, rows, ids, source, catalog_id)
+
+
+async def _upsert(
+    conn: Conn,
+    rows: list[Item],
+    ids: list[int],
+    source: str,
+    catalog_id: int | None,
+) -> UpsertResult:
+    async with conn.transaction():
+        # Verrou des lignes existantes : deux upserts concurrents du même id restent cohérents.
+        prev = {
+            r["id"]: r["price_cents"]
+            for r in await conn.fetch(
+                "SELECT id, price_cents FROM items WHERE id = ANY($1::bigint[]) FOR UPDATE", ids
+            )
+        }
+        await conn.execute(
+            _UPSERT_SQL,
+            ids,
+            [r.title for r in rows],
+            [r.price_cents for r in rows],
+            [r.total_price_cents for r in rows],
+            [r.currency for r in rows],
+            [r.brand for r in rows],
+            [r.size for r in rows],
+            [r.condition for r in rows],
+            [catalog_id] * len(rows),
+            [r.seller_id for r in rows],
+            [r.seller_business for r in rows],
+            [r.url for r in rows],
+            [r.photo_url for r in rows],
+            [r.favourite_count for r in rows],
+            [r.view_count for r in rows],
+            [r.promoted for r in rows],
+            [source] * len(rows),
+        )
+        new_ids = [r.id for r in rows if r.id not in prev]
+        changed = [r for r in rows if r.id in prev and prev[r.id] != r.price_cents]
+        history = [(r.id, r.price_cents) for r in rows if r.id not in prev] + [
+            (r.id, r.price_cents) for r in changed
+        ]
+        if history:
+            await conn.execute(
+                "INSERT INTO item_price_history (item_id, price_cents)"
+                " SELECT * FROM unnest($1::bigint[], $2::int[]) ON CONFLICT DO NOTHING",
+                [h[0] for h in history],
+                [h[1] for h in history],
+            )
+    return UpsertResult(
+        new_ids=new_ids, updated=len(rows) - len(new_ids), price_changed=len(changed)
+    )
+
+
+async def upsert_catalogs(conn: asyncpg.Connection | asyncpg.Pool, cats: dict[int, Catalog]) -> int:
+    if not cats:
+        return 0
+    vals = list(cats.values())
+    await conn.execute(
+        """
+        INSERT INTO catalogs (id, parent_id, title, url, depth, is_leaf, path)
+        SELECT * FROM unnest($1::int[], $2::int[], $3::text[], $4::text[], $5::smallint[],
+                             $6::bool[], $7::text[])
+        ON CONFLICT (id) DO UPDATE SET parent_id = EXCLUDED.parent_id, title = EXCLUDED.title,
+            url = EXCLUDED.url, depth = EXCLUDED.depth, is_leaf = EXCLUDED.is_leaf,
+            path = EXCLUDED.path, updated_at = now()
+        """,
+        [c.id for c in vals],
+        [c.parent_id for c in vals],
+        [c.title for c in vals],
+        [c.url for c in vals],
+        [c.depth for c in vals],
+        [c.is_leaf for c in vals],
+        [c.path for c in vals],
+    )
+    return len(vals)
