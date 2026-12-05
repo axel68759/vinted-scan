@@ -8,12 +8,17 @@ from types import SimpleNamespace
 
 import asyncpg
 import pytest
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
 
 from tests.fake_vinted.harness import fake_vinted
 from tests.test_engine import settings_for
+from vscan.config import Settings
 from vscan.logs import setup_logging
 from vscan.scraper.budget import BudgetExhausted, TrafficMeter
+from vscan.scraper.client import VintedClient
 from vscan.scraper.engine import Engine
+from vscan.scraper.proxies import ProxyPool
 
 
 def resp(**sizes: int) -> SimpleNamespace:
@@ -98,3 +103,33 @@ async def _until(cond: object) -> None:
     assert callable(cond)
     while not cond():  # noqa: ASYNC110 (état d.un autre composant, sondé)
         await asyncio.sleep(0.05)
+
+
+async def test_traffic_of_a_request_that_times_out_is_counted() -> None:
+    """Revue PR #13 : un timeout ou une coupure en cours de transfert consomme quand même du
+    trafic de proxy ; il doit entrer dans le budget."""
+    body_sent = 200_000
+
+    async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n" + b"x" * body_sent)
+        await writer.drain()
+        await asyncio.sleep(30)  # puis plus rien : curl finit en timeout
+
+    server = await asyncio.start_server(stall, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        url = f"http://127.0.0.1:{port}"
+        s = Settings(vinted_web_url=url, vinted_api_url=url, request_timeout_s=1.0)
+        meter = TrafficMeter(limit_bytes=10**9, overhead=1.0)
+        slot = ProxyPool.from_settings(s).slots[0]
+        client = VintedClient(s, slot, meter)
+        session = AsyncSession(timeout=1.0)
+        try:
+            with pytest.raises(RequestException):
+                await client._get(session, url + "/")
+        finally:
+            await session.close()
+        assert meter.used >= body_sent
+    finally:
+        server.close()

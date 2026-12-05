@@ -89,6 +89,7 @@ class Engine:
                     break  # on travaille avec l'arbre déjà en base
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 600.0)
+        await self.meter.save(self.db)  # trafic de l'arbre des catégories, avant les workers
         await self.scheduler.load()
         created = await self.scheduler.ensure_cursors(await self.leaves())
         log.info(
@@ -142,7 +143,10 @@ class Engine:
     async def _refresh_tree(self) -> None:
         if self.meter.exhausted:
             return
-        await self.refresh_catalogs()
+        try:
+            await self.refresh_catalogs()
+        except BudgetExhausted:
+            return
         created = await self.scheduler.ensure_cursors(await self.leaves())
         if created:
             log.info("scheduler.cursors_added", created=created)

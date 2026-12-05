@@ -8,6 +8,7 @@ Le total est gardé en base (`proxy_traffic`) : un redémarrage ne remet pas le 
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import asyncpg
@@ -28,6 +29,7 @@ class TrafficMeter:
         self.used = 0
         self._saved = 0
         self._next_step = 1  # prochain palier de 10 % à journaliser
+        self._save_lock = asyncio.Lock()
 
     @property
     def exhausted(self) -> bool:
@@ -68,7 +70,12 @@ class TrafficMeter:
             self._next_step = min(11, int(self.used * 10 // self.limit) + 1)
 
     async def save(self, db: asyncpg.Pool) -> None:
-        """Ajoute en base ce qui a été compté depuis la dernière sauvegarde."""
+        """Ajoute en base ce qui a été compté depuis la dernière sauvegarde (deux sauvegardes
+        simultanées n'ajoutent pas deux fois le même delta)."""
+        async with self._save_lock:
+            await self._save(db)
+
+    async def _save(self, db: asyncpg.Pool) -> None:
         delta = self.used - self._saved
         if delta <= 0:
             return
