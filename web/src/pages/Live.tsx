@@ -70,14 +70,24 @@ export default function LivePage() {
         lastId,
       );
     };
-    api.events({ limit: 500 }).then(
-      (events) => {
-        if (!alive) return;
-        dispatch({ type: "seed", events });
-        startStream(events.reduce((m, e) => Math.max(m, e.id), 0));
-      },
-      () => startStream(),
-    );
+    let historyRetry: ReturnType<typeof setTimeout> | null = null;
+    // Historique indisponible (API qui redémarre) : le flux part tout de suite, et l'historique
+    // est redemandé avec backoff ; le réducteur fusionne les lignes plus anciennes à leur place.
+    const loadHistory = (attempt: number) => {
+      api.events({ limit: 500 }).then(
+        (events) => {
+          if (!alive) return;
+          dispatch({ type: "seed", events });
+          if (!off) startStream(events.reduce((m, e) => Math.max(m, e.id), 0));
+        },
+        () => {
+          if (!alive) return;
+          if (!off) startStream();
+          historyRetry = setTimeout(() => loadHistory(attempt + 1), Math.min(30_000, 2000 * 2 ** attempt));
+        },
+      );
+    };
+    loadHistory(0);
     const flush = setInterval(() => {
       if (!batch.length) return;
       const events = batch;
@@ -87,6 +97,7 @@ export default function LivePage() {
     return () => {
       alive = false;
       off?.();
+      if (historyRetry) clearTimeout(historyRetry);
       clearInterval(flush);
     };
   }, []);
