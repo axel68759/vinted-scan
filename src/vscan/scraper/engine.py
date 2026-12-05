@@ -16,6 +16,7 @@ from vscan.db.repo import upsert_catalogs, upsert_items
 from vscan.logs import SINK, get_logger
 from vscan.scraper.budget import BudgetExhausted, TrafficMeter
 from vscan.scraper.client import Fetcher, FetchResult
+from vscan.scraper.governor import HALTED, RateGovernor, ScrapingHalted
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, persist_state
 from vscan.scraper.scheduler import (
@@ -45,6 +46,24 @@ class Engine:
         self.meter = TrafficMeter(settings.proxy_budget_bytes, settings.proxy_traffic_overhead)
         self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter)
         self._budget_logged = False
+        self.governor: RateGovernor | None = None
+        if settings.boost_min_interval_s > 0:
+            self.governor = RateGovernor(
+                base_floor=settings.proxy_interval_min_s,
+                hard_floor=min(settings.boost_min_interval_s, settings.proxy_interval_min_s),
+                step=settings.boost_step,
+                threshold=settings.block_threshold,
+                window_s=settings.block_window_s,
+                grace_s=settings.block_grace_s,
+            )
+            gov = self.governor
+            self.proxies.on_refusal = lambda: gov.record_refusal(time.monotonic())
+
+            def gate() -> None:
+                if gov.halted:
+                    raise ScrapingHalted
+
+            self.fetcher.gate = gate
         self.scheduler = Scheduler(settings, db)
         self.tasks_done = 0
         self.items_new = 0
@@ -69,8 +88,11 @@ class Engine:
     async def bootstrap(self) -> None:
         """Arbre des catégories (avec backoff si Vinted refuse), puis curseurs."""
         await self.meter.load(self.db)
+        if self.governor is not None:
+            level = await self.db.fetchval("SELECT level FROM rate_control WHERE id = 1")
+            self.governor.level = min(int(level or 0), HALTED)
         delay = 10.0
-        while not self.meter.exhausted:
+        while not self._stopped():
             try:
                 await self.refresh_catalogs()
                 break
@@ -116,6 +138,8 @@ class Engine:
             self._every(60, self.scheduler.maybe_new_cycle, "cycle"),
             self._every(self.settings.stats_interval_s, self._stats, "stats", first_delay=30),
         ]
+        if self.governor is not None:
+            background.append(self._every(self.settings.boost_tick_s, self._regulate, "regulate"))
         workers = [self._worker(i) for i in range(n_workers)]
         log.info("engine.start", workers=n_workers, proxies=len(self.proxies.slots))
         try:
@@ -141,7 +165,7 @@ class Engine:
             await asyncio.sleep(period)
 
     async def _refresh_tree(self) -> None:
-        if self.meter.exhausted:
+        if self._stopped():
             return
         try:
             await self.refresh_catalogs()
@@ -153,12 +177,12 @@ class Engine:
 
     async def _worker(self, idx: int) -> None:
         while True:
-            if self.meter.exhausted:
-                await self._budget_stop()
+            if self._stopped():
+                await self._halt()
             cursor = await self.scheduler.next_task()
             try:
                 await self.execute(cursor)
-            except BudgetExhausted:
+            except (BudgetExhausted, ScrapingHalted):
                 pass  # curseur laissé tel quel ; le worker s'arrête au tour suivant
             except Exception as exc:  # jamais de crash du worker : on replanifie plus tard
                 log.error("task.crash", key=cursor.key, error=repr(exc)[:300], worker=idx)
@@ -320,29 +344,75 @@ class Engine:
 
     # --- tâches de fond -----------------------------------------------------------------
 
-    async def _budget_stop(self) -> None:
-        """Budget de trafic atteint : le worker ne prend plus de tâche, pour toujours (le
-        processus reste en vie, sinon Docker le relancerait ; le heartbeat et l'API continuent).
-        """
+    def _stopped(self) -> bool:
+        return self.meter.exhausted or (self.governor is not None and self.governor.halted)
+
+    async def _halt(self) -> None:
+        """Budget de trafic atteint ou blocages répétés : le worker ne prend plus de tâche, pour
+        toujours (le processus reste en vie, sinon Docker le relancerait ; le heartbeat et l'API
+        continuent)."""
         if not self._budget_logged:
             self._budget_logged = True
-            log.error(
-                "budget.exhausted",
-                component="budget",
-                used_bytes=self.meter.used,
-                budget_bytes=self.meter.limit,
-                hint="scraping arrêté ; relever VSCAN_PROXY_BUDGET_BYTES pour reprendre",
-            )
+            if self.meter.exhausted:
+                log.error(
+                    "budget.exhausted",
+                    component="budget",
+                    used_bytes=self.meter.used,
+                    budget_bytes=self.meter.limit,
+                    hint="scraping arrêté ; relever VSCAN_PROXY_BUDGET_BYTES pour reprendre",
+                )
+            else:
+                log.error(
+                    "rate.halted",
+                    component="regulator",
+                    hint="scraping arrêté après deux blocages ; voir docs/deploiement.md",
+                )
             with contextlib.suppress(Exception):
                 await self._flush()
         await asyncio.Event().wait()
+
+    async def _regulate(self) -> None:
+        """Un tick du régulateur : niveau d'escalade, puis plancher des proxies."""
+        gov = self.governor
+        if gov is None or gov.halted:
+            return
+        late_feeds, late_backfill = self.scheduler.lateness(self.settings.boost_overdue_grace_s)
+        changed = gov.tick(time.monotonic(), late_feeds=late_feeds, late_backfill=late_backfill)
+        for slot in self.proxies.slots:
+            slot.interval_min_s = gov.floor
+            slot.interval_s = max(slot.interval_s, gov.floor)
+        if changed:
+            await self.db.execute(
+                """
+                INSERT INTO rate_control (id, level) VALUES (1, $1)
+                ON CONFLICT (id) DO UPDATE SET level = EXCLUDED.level, updated_at = now()
+                """,
+                gov.level,
+            )
+            if gov.halted:
+                log.error("rate.level", component="regulator", level=gov.level, action="arrêt")
+            else:
+                log.warning(
+                    "rate.level",
+                    component="regulator",
+                    level=gov.level,
+                    action="le rattrapage des anciennes annonces ne fait plus accélérer",
+                )
 
     async def _flush(self) -> None:
         await self.meter.save(self.db)
         await self.metrics.flush(self.db)
         await persist_state(self.db, self.proxies.slots)
         self.status.update(
-            state="budget_exhausted" if self.meter.exhausted else "running",
+            state=(
+                "budget_exhausted"
+                if self.meter.exhausted
+                else "halted_blocked"
+                if self._stopped()
+                else "running"
+            ),
+            rate_level=self.governor.level if self.governor else None,
+            rate_floor_s=round(self.governor.floor, 3) if self.governor else None,
             proxy_traffic_bytes=self.meter.used,
             proxy_budget_bytes=self.meter.limit,
             uptime_s=int(time.monotonic() - self.started),

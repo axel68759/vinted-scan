@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import hashlib
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -136,6 +136,8 @@ class ProxyPool:
         self.slots = slots
         self._lock = asyncio.Lock()
         self._changed = asyncio.Event()
+        # Appelé à chaque refus (429/403), pour le régulateur de débit.
+        self.on_refusal: Callable[[], None] | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ProxyPool:
@@ -178,9 +180,16 @@ class ProxyPool:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._changed.wait(), timeout=min(wait, 5.0))
 
+    def unreserve(self, slot: ProxySlot) -> None:
+        """Rend un proxy réservé sans qu'aucune requête soit partie (arrêt pendant l'attente)."""
+        slot.in_flight = max(0, slot.in_flight - 1)
+        self._changed.set()
+
     def release(self, slot: ProxySlot, outcome: Outcome) -> float:
         slot.in_flight = max(0, slot.in_flight - 1)
         cooldown = slot.record(outcome)
+        if self.on_refusal is not None and outcome in (Outcome.RATE_LIMITED, Outcome.FORBIDDEN):
+            self.on_refusal()
         self._changed.set()
         return cooldown
 

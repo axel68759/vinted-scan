@@ -1,0 +1,160 @@
+"""Régulateur de débit : accélération selon le retard, escalade et arrêt sur blocages."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+
+import asyncpg
+import pytest
+
+from tests.fake_vinted.harness import fake_vinted
+from tests.test_engine import settings_for
+from vscan.logs import setup_logging
+from vscan.scraper.engine import Engine
+from vscan.scraper.governor import HALTED, RateGovernor
+
+
+def gov(**kw: float) -> RateGovernor:
+    base: dict[str, float] = dict(
+        base_floor=1.0, hard_floor=0.25, step=0.1, threshold=3, window_s=300, grace_s=60
+    )
+    base.update(kw)
+    return RateGovernor(**base)  # type: ignore[arg-type]
+
+
+def test_floor_goes_down_to_the_hard_limit_while_late_and_back_up_when_not() -> None:
+    g = gov()
+    floors = []
+    for t in range(40):
+        g.tick(t, late_feeds=True, late_backfill=False)
+        floors.append(g.floor)
+    assert floors == sorted(floors, reverse=True), "le plancher ne descend que progressivement"
+    assert floors[0] == pytest.approx(0.9)
+    assert min(floors) == pytest.approx(0.25), "jamais sous la limite dure"
+    for t in range(40, 80):
+        g.tick(t, late_feeds=False, late_backfill=False)
+    assert g.floor == pytest.approx(1.0), "sans retard, retour au rythme sage, pas au-delà"
+
+
+def test_backfill_counts_as_late_until_the_first_block() -> None:
+    g = gov()
+    g.tick(0, late_feeds=False, late_backfill=True)
+    assert g.floor < 1.0, "niveau 0 : le rattrapage fait accélérer"
+    for t in (1, 2, 3):
+        g.record_refusal(t)
+    assert g.tick(4, late_feeds=False, late_backfill=True) is True
+    assert g.level == 1 and g.floor == 1.0, "premier blocage : niveau 1, retour au rythme sage"
+    for t in range(5, 20):
+        g.tick(t, late_feeds=False, late_backfill=True)
+    assert g.floor == 1.0, "niveau 1 : le rattrapage seul ne fait plus accélérer"
+    g.tick(20, late_feeds=True, late_backfill=True)
+    assert g.floor < 1.0, "niveau 1 : les nouveautés en retard font encore accélérer"
+
+
+def test_second_block_halts_and_in_flight_refusals_do_not_count() -> None:
+    g = gov(grace_s=60)
+    for t in (1, 2, 3):
+        g.record_refusal(t)
+    g.tick(4, late_feeds=True, late_backfill=True)
+    assert g.level == 1
+    # Refus des requêtes déjà en vol (pendant la grâce) : ignorés.
+    for t in (5, 6, 7):
+        g.record_refusal(t)
+    g.tick(8, late_feeds=True, late_backfill=True)
+    assert g.level == 1
+    # Refus trop espacés (hors fenêtre) : pas de blocage.
+    for t in (100, 500, 900):
+        g.record_refusal(t)
+        g.tick(t, late_feeds=True, late_backfill=True)
+    assert g.level == 1
+    for t in (1000, 1001, 1002):
+        g.record_refusal(t)
+    assert g.tick(1003, late_feeds=True, late_backfill=True) is True
+    assert g.halted and g.level == HALTED
+    g.record_refusal(1004)
+    assert g.tick(1005, late_feeds=True, late_backfill=True) is False
+    assert g.level == HALTED, "l'arrêt est définitif jusqu'à intervention"
+
+
+def test_hard_floor_must_not_exceed_base() -> None:
+    with pytest.raises(ValueError):
+        gov(hard_floor=2.0)
+
+
+async def test_engine_speeds_up_then_backs_off_then_halts_and_stays_halted(
+    clean: asyncpg.Pool,
+) -> None:
+    setup_logging("WARNING", persist=False)
+    async with fake_vinted(("p1", "p2"), initial=20000, rate=20) as h:
+        s = settings_for(
+            h.url,
+            list(h.proxies.values()),
+            proxy_interval_s=0.4,
+            proxy_interval_min_s=0.4,
+            boost_min_interval_s=0.05,
+            boost_tick_s=0.1,
+            boost_step=0.2,
+            boost_overdue_grace_s=0,
+            block_threshold=3,
+            block_window_s=30,
+            block_grace_s=0.5,
+            proxy_cooldown_base_s=0.2,
+            proxy_cooldown_max_s=0.5,
+        )
+        status: dict[str, object] = {}
+        engine = Engine(s, clean, status)
+        assert engine.governor is not None
+        task = asyncio.create_task(engine.run())
+        try:
+            # Retard (rattrapage au démarrage) : le plancher des proxies descend sous la base.
+            await asyncio.wait_for(
+                _until(lambda: all(sl.interval_min_s < 0.2 for sl in engine.proxies.slots)), 20
+            )
+            # Premier blocage : niveau 1 en base, plancher remis au rythme sage.
+            h.admin("/__admin/fail", proxy="*", status=429, seconds=1)
+            await asyncio.wait_for(_until(lambda: engine.governor.level == 1), 20)
+            await asyncio.wait_for(_until_level(clean, 1), 10)
+            h.admin("/__admin/clear")
+            await asyncio.sleep(1.0)  # au-delà de la grâce
+            # Second blocage : arrêt.
+            h.admin("/__admin/fail", proxy="*", status=429, seconds=15)
+            await asyncio.wait_for(_until(lambda: status.get("state") == "halted_blocked"), 20)
+            h.admin("/__admin/clear")
+            await asyncio.sleep(0.3)  # les requêtes déjà en vol se terminent
+            sent = sum(sl.requests_total for sl in engine.proxies.slots)
+            await asyncio.sleep(1.0)
+            assert sum(sl.requests_total for sl in engine.proxies.slots) == sent, (
+                "plus aucune requête après l'arrêt"
+            )
+            assert not task.done(), "le processus reste en vie (sinon Docker le relance)"
+            await asyncio.wait_for(_until_level(clean, HALTED), 10)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+        # Redémarrage : toujours arrêté, aucune requête.
+        status2: dict[str, object] = {}
+        engine2 = Engine(s, clean, status2)
+        task2 = asyncio.create_task(engine2.run())
+        try:
+            await asyncio.wait_for(_until(lambda: status2.get("state") == "halted_blocked"), 15)
+            await asyncio.sleep(0.5)
+            assert sum(sl.requests_total for sl in engine2.proxies.slots) == 0
+        finally:
+            task2.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task2
+
+
+async def _until_level(db: asyncpg.Pool, level: int) -> None:
+    """Le niveau est écrit en base juste après le changement en mémoire : on l'attend."""
+    while await db.fetchval("SELECT level FROM rate_control WHERE id = 1") != level:  # noqa: ASYNC110
+        await asyncio.sleep(0.05)
+
+
+async def _until(cond: object) -> None:
+    assert callable(cond)
+    while not cond():  # noqa: ASYNC110 (état d'un autre composant, sondé)
+        await asyncio.sleep(0.05)

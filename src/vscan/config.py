@@ -38,6 +38,18 @@ class Settings(BaseSettings):
     proxy_cooldown_base_s: float = 30.0
     proxy_cooldown_max_s: float = 900.0
     request_timeout_s: float = 20.0
+    # Régulateur de débit (docs/deploiement.md). 0 = désactivé. Sinon, plancher dur de
+    # l'intervalle par proxy : tant qu'il y a du retard, le plancher descend de
+    # proxy_interval_min_s vers cette valeur, d'un cran par tick ; il remonte sans retard.
+    boost_min_interval_s: float = 0.0
+    boost_tick_s: float = 30.0
+    boost_step: float = 0.1
+    # Une catégorie est en retard quand son passage prévu a plus de ce délai de retard.
+    boost_overdue_grace_s: float = 120.0
+    # Blocage : au moins block_threshold refus (429/403) en block_window_s secondes.
+    block_threshold: int = 3
+    block_window_s: float = 300.0
+    block_grace_s: float = 60.0
     # Budget de trafic par les proxies, en octets (0 = sans limite). Une fois atteint, le
     # scraper n'envoie plus aucune requête (il reste en vie : l'API et le dashboard marchent).
     proxy_budget_bytes: int = 0
