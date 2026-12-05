@@ -30,12 +30,18 @@ _LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
 # Peut masquer un « @ » de chemin sans identifiants : on préfère trop masquer que pas assez.
 _CRED_RE = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?:[^\s@]*@)+", re.IGNORECASE)
 _SECRETS: set[str] = set()
+_SECRET_RE: re.Pattern[str] | None = None
 _NOTIFY_MAX = 7000  # limite Postgres : 8000 octets par payload
 
 
 def register_secrets(values: list[str]) -> None:
     """Valeurs à masquer telles quelles partout (URLs de proxy complètes, mots de passe…)."""
+    global _SECRET_RE
     _SECRETS.update(v for v in values if len(v) >= 4)
+    if _SECRETS:
+        # Insensible à la casse : curl réécrit parfois l'hôte en minuscules (ou l'inverse).
+        pattern = "|".join(re.escape(x) for x in sorted(_SECRETS, key=len, reverse=True))
+        _SECRET_RE = re.compile(pattern, re.IGNORECASE)
 
 
 def scrub(value: Any) -> Any:
@@ -51,8 +57,8 @@ def scrub(value: Any) -> Any:
     if isinstance(value, list | tuple | set):
         return [scrub(v) for v in value]
     text = value if isinstance(value, str) else str(value)
-    for secret in sorted(_SECRETS, key=len, reverse=True):
-        text = text.replace(secret, "***")
+    if _SECRET_RE is not None:
+        text = _SECRET_RE.sub("***", text)
     return _CRED_RE.sub(r"\g<scheme>***@", text)
 
 

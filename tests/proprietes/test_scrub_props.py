@@ -38,3 +38,10 @@ def test_scrub_exceptions_and_registered_secrets() -> None:
     register_secrets(["tok3n-secret"])
     out = scrub({"err": ValueError("proxy http://u:p@h:1 refusé tok3n-secret"), "n": 3})
     assert out == {"err": "proxy http://***@h:1 refusé ***", "n": 3}
+
+
+def test_registered_secrets_case_insensitive() -> None:
+    from vscan.logs import register_secrets
+
+    register_secrets(["Gate.Fournisseur.NET"])
+    assert scrub("Could not resolve proxy: gate.fournisseur.net") == "Could not resolve proxy: ***"
