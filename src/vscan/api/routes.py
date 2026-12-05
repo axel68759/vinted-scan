@@ -1,0 +1,456 @@
+"""Routes REST et SSE du dashboard. Formes de réponse : docs/api.md."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
+
+import asyncpg
+from fastapi import APIRouter, Header, Query, Request
+from fastapi.responses import StreamingResponse
+
+from vscan.api.events import PING_S, Broadcaster, event_row, sse
+from vscan.config import Settings
+from vscan.stats import find_deals, market_overview, subtree_filter
+
+router = APIRouter()
+LEVELS = ["debug", "info", "warning", "error", "critical"]
+HEARTBEAT_STALE_S = 90
+
+
+def _db(request: Request) -> asyncpg.Pool:
+    pool: asyncpg.Pool = request.app.state.pool
+    return pool
+
+
+def _settings(request: Request) -> Settings:
+    s: Settings = request.app.state.settings
+    return s
+
+
+def _iso(v: datetime | None) -> str | None:
+    return v.isoformat() if v else None
+
+
+# --- État du scraper ------------------------------------------------------------------
+
+
+@router.get("/overview")
+async def overview(request: Request) -> dict[str, Any]:
+    db = _db(request)
+    hb = await db.fetchrow(
+        "SELECT started_at, last_beat_at, version, status,"
+        " extract(epoch FROM now() - last_beat_at) AS age FROM scraper_heartbeat WHERE id = 1"
+    )
+    items = await db.fetchrow(
+        """
+        SELECT (SELECT greatest(reltuples, 0)::bigint FROM pg_class WHERE relname = 'items')
+                   AS estimate,
+               count(*) FILTER (WHERE first_seen_at > now() - interval '1 hour') AS last_hour,
+               count(*) AS last_24h
+        FROM items WHERE first_seen_at > now() - interval '24 hours'
+        """
+    )
+    # Petite table : compte exact si l'estimation de Postgres n'est pas encore faite.
+    total = items["estimate"] if items and items["estimate"] > 100_000 else None
+    if total is None:
+        total = await db.fetchval("SELECT count(*) FROM items")
+        with_catalog = await db.fetchval("SELECT count(*) FROM items WHERE catalog_id IS NOT NULL")
+    else:
+        # Grande table : part estimée depuis les statistiques de Postgres (pas de parcours).
+        null_frac = await db.fetchval(
+            "SELECT null_frac FROM pg_stats WHERE tablename = 'items' AND attname = 'catalog_id'"
+        )
+        with_catalog = round(total * (1 - float(null_frac or 0)))
+    req = await db.fetchrow(
+        """
+        SELECT coalesce(sum(requests), 0)::bigint AS requests, coalesce(sum(ok), 0)::bigint AS ok,
+               coalesce(sum(http_429), 0)::bigint AS http_429,
+               coalesce(sum(http_403), 0)::bigint AS http_403,
+               coalesce(sum(http_other), 0)::bigint AS http_other,
+               coalesce(sum(net_errors), 0)::bigint AS net_errors,
+               coalesce(sum(requests) FILTER (WHERE minute >= date_trunc('minute', now())
+                   - interval '5 minutes' AND minute < date_trunc('minute', now())), 0)::bigint
+                   AS last_5
+        FROM metrics_minute WHERE minute > now() - interval '1 hour'
+        """
+    )
+    assert req is not None
+    proxies = await db.fetchrow(
+        "SELECT count(*) AS total, count(*) FILTER (WHERE healthy) AS healthy FROM proxy_state"
+    )
+    cov = await db.fetchrow(
+        """
+        SELECT count(*) AS leaves,
+               count(*) FILTER (WHERE last_run_at > now() - interval '24 hours') AS polled_24h,
+               count(*) FILTER (WHERE next_run_at < now() - interval '10 minutes') AS overdue
+        FROM scrape_cursors WHERE kind = 'catalog_feed'
+        """
+    )
+    bf: dict[str, int] = {
+        r[0]: r[1]
+        for r in await db.fetch(
+            "SELECT state, count(*) FROM scrape_cursors WHERE kind = 'backfill' GROUP BY 1"
+        )
+    }
+    status: dict[str, Any] = {}
+    if hb is not None:
+        raw = hb["status"]
+        status = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+    requests_total = int(req["requests"])
+    errors = requests_total - int(req["ok"])
+    return {
+        "scraper": {
+            "state": status.get("state", "unknown") if hb else "never_started",
+            "healthy": bool(hb and hb["age"] is not None and float(hb["age"]) < HEARTBEAT_STALE_S),
+            "version": hb["version"] if hb else None,
+            "started_at": _iso(hb["started_at"]) if hb else None,
+            "last_beat_at": _iso(hb["last_beat_at"]) if hb else None,
+            "status": status,
+        },
+        "items": {
+            "total": int(total or 0),
+            "last_hour": int(items["last_hour"]) if items else 0,
+            "last_24h": int(items["last_24h"]) if items else 0,
+            "with_catalog": int(with_catalog or 0),
+        },
+        "requests": {
+            "per_min": round(int(req["last_5"]) / 5, 1),
+            "last_hour": requests_total,
+            "error_rate_1h": round(errors / requests_total, 4) if requests_total else 0.0,
+            "outcomes_1h": {
+                k: int(req[k]) for k in ("ok", "http_429", "http_403", "http_other", "net_errors")
+            },
+        },
+        "proxies": {"total": proxies["total"], "healthy": proxies["healthy"]}
+        if proxies
+        else {"total": 0, "healthy": 0},
+        "coverage": dict(cov) if cov else {"leaves": 0, "polled_24h": 0, "overdue": 0},
+        "backfill": {k: int(bf.get(k, 0)) for k in ("pending", "done", "split")},
+    }
+
+
+_WINDOWS = {"1h": timedelta(hours=1), "24h": timedelta(hours=24), "7d": timedelta(days=7)}
+
+
+@router.get("/metrics")
+async def metrics(
+    request: Request,
+    window: Literal["1h", "24h", "7d"] = "24h",
+    bucket: Annotated[int, Query(ge=1, le=1440)] = 5,
+) -> list[dict[str, Any]]:
+    rows = await _db(request).fetch(
+        """
+        SELECT to_timestamp(floor(extract(epoch FROM minute) / ($2 * 60)) * $2 * 60) AS t,
+               sum(requests)::int AS requests, sum(ok)::int AS ok, sum(http_429)::int AS http_429,
+               sum(http_403)::int AS http_403, sum(http_other)::int AS http_other,
+               sum(net_errors)::int AS net_errors, sum(items_new)::int AS items_new,
+               sum(items_updated)::int AS items_updated,
+               CASE WHEN sum(requests) > 0
+                    THEN (sum(latency_ms_sum) / sum(requests))::int ELSE 0 END AS latency_ms_avg
+        FROM metrics_minute WHERE minute > now() - $1::interval
+        GROUP BY 1 ORDER BY 1
+        """,
+        _WINDOWS[window],
+        bucket,
+    )
+    return [{**dict(r), "t": r["t"].astimezone(UTC).isoformat()} for r in rows]
+
+
+@router.get("/events")
+async def events(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    level: Literal["debug", "info", "warning", "error", "critical"] = "info",
+    component: str | None = None,
+    before_id: int | None = None,
+) -> list[dict[str, Any]]:
+    rows = await _db(request).fetch(
+        """
+        SELECT id, ts, level, component, event, data FROM scrape_events
+        WHERE level = ANY($1::text[]) AND ($2::text IS NULL OR component = $2)
+          AND ($3::bigint IS NULL OR id < $3)
+        ORDER BY id DESC LIMIT $4
+        """,
+        LEVELS[LEVELS.index(level) :],
+        component,
+        before_id,
+        limit,
+    )
+    return [event_row(r) for r in rows]
+
+
+@router.get("/events/stream")
+async def events_stream(
+    request: Request,
+    last_id: int | None = None,
+    last_event_id: Annotated[str | None, Header()] = None,
+) -> StreamingResponse:
+    broadcaster: Broadcaster = request.app.state.broadcaster
+    db = _db(request)
+    # Reconnexion automatique du navigateur : il renvoie le dernier id dans Last-Event-ID.
+    # Il passe avant `?last_id=` : EventSource se reconnecte sur la même URL, le paramètre
+    # initial ferait rejouer tout ce qui a déjà été reçu.
+    if last_event_id and last_event_id.isascii() and last_event_id.isdigit():
+        last_id = int(last_event_id[:19])
+
+    async def catch_up(after: int) -> AsyncIterator[tuple[int, str]]:
+        """Tout ce qui suit `after` en base, par pages de 500, jusqu'au bout."""
+        while True:
+            rows = await db.fetch(
+                "SELECT id, ts, level, component, event, data FROM scrape_events"
+                " WHERE id > $1 ORDER BY id LIMIT 500",
+                after,
+            )
+            for r in rows:
+                after = r["id"]
+                yield after, json.dumps(event_row(r), default=str)
+            if len(rows) < 500:
+                return
+
+    async def gen() -> AsyncIterator[str]:
+        async with broadcaster.subscribe() as q:
+            # Abonné AVANT la lecture de la base : rien ne tombe entre les deux.
+            if last_id is None:
+                sent = int(await db.fetchval("SELECT coalesce(max(id), 0) FROM scrape_events"))
+            else:
+                sent = last_id
+                async for ev_id, data in catch_up(sent):
+                    sent = ev_id
+                    yield sse("log", data, ev_id)
+            # Avec un id : un client qui n'a encore reçu aucune ligne reprend d'ici s'il est coupé.
+            yield sse("ping", "{}", sent)
+            while True:
+                if await request.is_disconnected():
+                    return
+                try:
+                    payload = await asyncio.wait_for(q.get(), timeout=PING_S)
+                except TimeoutError:
+                    # Filet : des NOTIFY perdus (listener reconnecté) sont relus depuis la base.
+                    async for ev_id, data in catch_up(sent):
+                        sent = ev_id
+                        yield sse("log", data, ev_id)
+                    yield sse("ping", "{}", sent)
+                    continue
+                try:
+                    ev_id = int(json.loads(payload).get("id", 0))
+                except (ValueError, AttributeError):
+                    continue
+                if ev_id <= sent:
+                    continue  # déjà envoyé par le rattrapage
+                if ev_id > sent + 1:
+                    # Trou dans les ids : on relit la base (un trou peut aussi venir d'un
+                    # rollback, la requête ne rend alors rien de plus).
+                    async for gap_id, data in catch_up(sent):
+                        if gap_id >= ev_id:
+                            break
+                        sent = gap_id
+                        yield sse("log", data, gap_id)
+                sent = ev_id
+                yield sse("log", payload, ev_id)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/proxies")
+async def proxies(request: Request) -> list[dict[str, Any]]:
+    rows = await _db(request).fetch(
+        """
+        SELECT p.proxy, p.healthy, p.score, p.interval_s, p.cooldown_until,
+               p.consecutive_failures, p.last_status, p.last_used_at, p.requests_total,
+               p.ok_total, coalesce(m.requests, 0)::int AS requests_1h,
+               CASE WHEN m.requests > 0 THEN round(m.ok::numeric / m.requests, 4)::float END
+                   AS success_rate_1h,
+               CASE WHEN m.requests > 0 THEN (m.lat / m.requests)::int END AS latency_ms_avg_1h
+        FROM proxy_state p
+        LEFT JOIN (SELECT proxy, sum(requests) AS requests, sum(ok) AS ok,
+                          sum(latency_ms_sum) AS lat
+                   FROM metrics_minute WHERE minute > now() - interval '1 hour'
+                   GROUP BY proxy) m ON m.proxy = p.proxy
+        ORDER BY p.proxy
+        """
+    )
+    out = []
+    for r in rows:
+        d = dict(r)
+        for k in ("cooldown_until", "last_used_at"):
+            d[k] = _iso(d[k])
+        out.append(d)
+    return out
+
+
+@router.get("/coverage")
+async def coverage(
+    request: Request,
+    sort: Literal["overdue", "recent", "new", "path"] = "overdue",
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, Any]:
+    db = _db(request)
+    order = {
+        "overdue": "f.next_run_at ASC",
+        "recent": "f.last_run_at DESC NULLS LAST",
+        "new": "f.last_new DESC",
+        "path": "c.path ASC",
+    }[sort]
+    summary = await db.fetchrow(
+        """
+        SELECT count(*) AS leaves,
+               count(*) FILTER (WHERE last_run_at > now() - interval '24 hours') AS polled_24h,
+               count(*) FILTER (WHERE next_run_at < now() - interval '10 minutes') AS overdue,
+               count(*) FILTER (WHERE last_run_at IS NULL) AS never
+        FROM scrape_cursors WHERE kind = 'catalog_feed'
+        """
+    )
+    rows = await db.fetch(
+        f"""
+        SELECT f.catalog_id, coalesce(c.path, f.catalog_id::text) AS path, f.last_run_at,
+               f.next_run_at, f.interval_s, f.last_new,
+               (f.items_seen + coalesce(b.seen, 0))::bigint AS items,
+               coalesce(b.pending, 0)::int AS bf_pending, coalesce(b.done, 0)::int AS bf_done
+        FROM scrape_cursors f
+        LEFT JOIN catalogs c ON c.id = f.catalog_id
+        LEFT JOIN (SELECT catalog_id, sum(items_seen) AS seen,
+                          count(*) FILTER (WHERE state = 'pending') AS pending,
+                          count(*) FILTER (WHERE state = 'done') AS done
+                   FROM scrape_cursors WHERE kind = 'backfill' GROUP BY catalog_id) b
+               ON b.catalog_id = f.catalog_id
+        WHERE f.kind = 'catalog_feed'
+        ORDER BY {order} LIMIT $1 OFFSET $2
+        """,  # noqa: S608  (ORDER BY choisi dans une liste fermée)
+        limit,
+        offset,
+    )
+    return {
+        "summary": dict(summary) if summary else {},
+        "catalogs": [
+            {
+                "catalog_id": r["catalog_id"],
+                "path": r["path"],
+                "last_run_at": _iso(r["last_run_at"]),
+                "next_run_at": _iso(r["next_run_at"]),
+                "interval_s": r["interval_s"],
+                "last_new": r["last_new"],
+                "items": r["items"],
+                "backfill": {"pending": r["bf_pending"], "done": r["bf_done"]},
+            }
+            for r in rows
+        ],
+    }
+
+
+# --- Données ----------------------------------------------------------------------------
+
+
+@router.get("/market")
+async def market(
+    request: Request,
+    catalog_id: int | None = None,
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+) -> dict[str, Any]:
+    db = _db(request)
+    if catalog_id is None and days == _settings(request).stats_window_days:
+        snap = await db.fetchrow("SELECT payload, computed_at FROM market_snapshot WHERE id = 1")
+        if snap is not None:
+            payload = snap["payload"]
+            data: dict[str, Any] = json.loads(payload) if isinstance(payload, str) else payload
+            return {**data, "computed_at": _iso(snap["computed_at"])}
+    data = await market_overview(db, days, catalog_id)
+    return {**data, "computed_at": datetime.now(UTC).isoformat()}
+
+
+@router.get("/deals")
+async def deals(
+    request: Request,
+    catalog_id: int | None = None,
+    brand: str | None = None,
+    max_ratio: Annotated[float | None, Query(gt=0, le=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[dict[str, Any]]:
+    s = _settings(request)
+    rows = await find_deals(
+        _db(request),
+        min_group=s.deals_min_group_size,
+        max_ratio=max_ratio or s.deals_max_ratio,
+        catalog_id=catalog_id,
+        brand=brand,
+        limit=limit,
+    )
+    return [{**r, "first_seen_at": _iso(r["first_seen_at"])} for r in rows]
+
+
+_SORTS = {
+    "recent": "i.first_seen_at DESC, i.id DESC",  # même instant pour toute une page
+    "price_asc": "i.price_cents ASC, i.id",
+    "price_desc": "i.price_cents DESC, i.id",
+    "favourites": "i.favourite_count DESC NULLS LAST, i.id",
+}
+
+
+@router.get("/items")
+async def items(
+    request: Request,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    catalog_id: int | None = None,
+    brand: Annotated[str | None, Query(max_length=100)] = None,
+    min_price: Annotated[int | None, Query(ge=0)] = None,
+    max_price: Annotated[int | None, Query(ge=0)] = None,
+    sort: Literal["recent", "price_asc", "price_desc", "favourites"] = "recent",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+) -> dict[str, Any]:
+    where = """
+        WHERE ($1::text IS NULL OR to_tsvector('simple', i.title) @@ plainto_tsquery('simple', $1))
+          AND {subtree}
+          AND ($3::text IS NULL OR lower(i.brand) = lower($3))
+          AND ($4::bigint IS NULL OR i.price_cents >= $4)
+          AND ($5::bigint IS NULL OR i.price_cents <= $5)
+    """
+    where = where.replace("{subtree}", subtree_filter("$2"))
+    args = (q or None, catalog_id, brand or None, min_price, max_price)
+    db = _db(request)
+    # Compte plafonné : un count(*) exact sur des millions de lignes coûterait trop cher.
+    total = await db.fetchval(
+        f"SELECT count(*) FROM (SELECT 1 FROM items i {where} LIMIT 10001) t",  # noqa: S608
+        *args,
+    )
+    rows = await db.fetch(
+        f"""
+        SELECT i.id, i.title, i.price_cents, i.total_price_cents, i.brand, i.size, i.condition,
+               i.catalog_id, c.path AS catalog_path, i.url, i.photo_url, i.favourite_count,
+               i.first_seen_at, i.last_seen_at
+        FROM items i LEFT JOIN catalogs c ON c.id = i.catalog_id
+        {where}
+        ORDER BY {_SORTS[sort]} LIMIT $6 OFFSET $7
+        """,  # noqa: S608  (filtres paramétrés, tri choisi dans une liste fermée)
+        *args,
+        limit,
+        offset,
+    )
+    return {
+        "total": int(total or 0),
+        "total_capped": int(total or 0) > 10_000,
+        "items": [
+            {
+                **dict(r),
+                "first_seen_at": _iso(r["first_seen_at"]),
+                "last_seen_at": _iso(r["last_seen_at"]),
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/catalogs")
+async def catalogs(request: Request) -> list[dict[str, Any]]:
+    rows = await _db(request).fetch(
+        "SELECT id, parent_id, title, path, depth, is_leaf FROM catalogs ORDER BY path"
+    )
+    return [dict(r) for r in rows]

@@ -11,6 +11,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from vscan.api.events import Broadcaster
+from vscan.api.routes import router
 from vscan.config import Settings, get_settings
 from vscan.db import connect_pool
 from vscan.logs import get_logger, setup_logging
@@ -25,9 +27,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
         app.state.pool = await connect_pool(settings.dsn(), max_size=10)
+        app.state.broadcaster = Broadcaster(settings.dsn())
+        await app.state.broadcaster.start()
         try:
             yield
         finally:
+            await app.state.broadcaster.stop()
             await app.state.pool.close()
 
     app = FastAPI(
@@ -42,6 +47,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         await app.state.pool.fetchval("SELECT 1")
         return {"status": "ok"}
+
+    app.include_router(router, prefix="/api")
 
     dist = Path(settings.web_dist).resolve()
     if (dist / "index.html").exists():

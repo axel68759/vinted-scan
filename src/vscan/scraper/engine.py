@@ -24,6 +24,7 @@ from vscan.scraper.scheduler import (
     next_interval,
     retry_delay,
 )
+from vscan.stats import compute_market_stats, refresh_market_snapshot
 from vscan.vinted import flatten_catalogs, iter_leaves, search_params
 
 log = get_logger("scheduler")
@@ -103,6 +104,7 @@ class Engine:
                 first_delay=self.settings.catalog_refresh_interval_s,
             ),
             self._every(60, self.scheduler.maybe_new_cycle, "cycle"),
+            self._every(self.settings.stats_interval_s, self._stats, "stats", first_delay=30),
         ]
         workers = [self._worker(i) for i in range(n_workers)]
         log.info("engine.start", workers=n_workers, proxies=len(self.proxies.slots))
@@ -291,6 +293,17 @@ class Engine:
             proxies_total=len(self.proxies.slots),
             events_dropped=SINK.dropped,
             **self.scheduler.summary(),
+        )
+
+    async def _stats(self) -> None:
+        started = time.monotonic()
+        groups = await compute_market_stats(self.db, self.settings.stats_window_days)
+        await refresh_market_snapshot(self.db, self.settings.stats_window_days)
+        log.info(
+            "stats.done",
+            component="stats",
+            groups=groups,
+            duration_ms=int((time.monotonic() - started) * 1000),
         )
 
     async def _purge(self) -> None:
