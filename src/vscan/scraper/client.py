@@ -16,6 +16,7 @@ from curl_cffi.requests.exceptions import RequestException
 
 from vscan.config import Settings
 from vscan.logs import get_logger, scrub
+from vscan.scraper.budget import TrafficMeter
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, ProxySlot
 from vscan.vinted import Page, extract_catalog_tree, parse_items_page
@@ -36,9 +37,10 @@ class FetchResult:
 class VintedClient:
     """Session Vinted attachée à un proxy."""
 
-    def __init__(self, settings: Settings, slot: ProxySlot) -> None:
+    def __init__(self, settings: Settings, slot: ProxySlot, meter: TrafficMeter) -> None:
         self.settings = settings
         self.slot = slot
+        self.meter = meter
         self._session: AsyncSession | None = None
         self._generation = -1
         web = settings.vinted_web_url.rstrip("/")
@@ -67,6 +69,7 @@ class VintedClient:
             )
             try:
                 resp = await session.get(self.settings.vinted_web_url.rstrip("/") + "/")
+                self.meter.add_response(resp)
             except BaseException:
                 await session.close()
                 raise
@@ -86,10 +89,12 @@ class VintedClient:
         url = self.settings.vinted_api_url.rstrip("/") + path
         session = await self._session_ready()
         resp = await session.get(url, params=params, headers=self._headers)
+        self.meter.add_response(resp)
         if resp.status_code == 401:
             log.info("session.expired", proxy=self.slot.label)
             session = await self._session_ready(force=True)
             resp = await session.get(url, params=params, headers=self._headers)
+            self.meter.add_response(resp)
         if resp.status_code != 200:
             return resp.status_code, None
         return resp.status_code, resp.json()
@@ -97,6 +102,7 @@ class VintedClient:
     async def get_text(self, path: str) -> tuple[int, str]:
         session = await self._session_ready()
         resp = await session.get(self.settings.vinted_web_url.rstrip("/") + path)
+        self.meter.add_response(resp)
         return resp.status_code, resp.text
 
 
@@ -115,15 +121,22 @@ def classify(status: int | None) -> Outcome:
 class Fetcher:
     """Point d'entrée unique des requêtes : choisit le proxy, journalise, compte."""
 
-    def __init__(self, settings: Settings, pool: ProxyPool, metrics: Metrics) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        pool: ProxyPool,
+        metrics: Metrics,
+        meter: TrafficMeter | None = None,
+    ) -> None:
         self.settings = settings
         self.pool = pool
         self.metrics = metrics
+        self.meter = meter or TrafficMeter()
         self._clients: dict[str, VintedClient] = {}
 
     def client(self, slot: ProxySlot) -> VintedClient:
         if slot.label not in self._clients:
-            self._clients[slot.label] = VintedClient(self.settings, slot)
+            self._clients[slot.label] = VintedClient(self.settings, slot, self.meter)
         return self._clients[slot.label]
 
     async def close(self) -> None:
@@ -137,6 +150,9 @@ class Fetcher:
         peut pas écraser les champs mesurés (proxy, status, latency_ms, page…). `exclude` :
         libellés de proxies à ne pas utiliser (déjà essayés pour cette page)."""
         full = {"per_page": self.settings.per_page, "order": "newest_first", **params}
+        # Vérifié avant de réserver un proxy : au-delà du budget, plus rien ne part (seules les
+        # requêtes déjà en vol se terminent).
+        self.meter.check()
         slot = await self.pool.acquire(exclude)
         started = time.perf_counter()
         status: int | None = None
@@ -188,6 +204,7 @@ class Fetcher:
 
     async def catalog_tree(self) -> list[dict[str, Any]]:
         """Arbre des catégories depuis la page /catalog. Lève une exception en cas d'échec."""
+        self.meter.check()
         slot = await self.pool.acquire()
         started = time.perf_counter()
         outcome = Outcome.NET_ERROR

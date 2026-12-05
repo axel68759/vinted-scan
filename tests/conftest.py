@@ -97,7 +97,7 @@ async def pool(db_dsn: str) -> AsyncIterator[asyncpg.Pool]:
 async def clean(pool: asyncpg.Pool) -> asyncpg.Pool:
     await pool.execute(
         "TRUNCATE items, item_price_history, catalogs, scrape_cursors, scrape_events,"
-        " metrics_minute, proxy_state, scraper_heartbeat, market_stats"
+        " metrics_minute, proxy_state, scraper_heartbeat, market_stats, proxy_traffic"
     )
     return pool
 
