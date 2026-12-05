@@ -42,12 +42,16 @@ class Settings(BaseSettings):
     per_page: int = 96
     # Vinted plafonne une recherche à 960 résultats (10 pages de 96).
     pagination_cap: int = 960
-    global_feed_interval_s: float = 20.0
+    global_feed_interval_s: float = 60.0
     global_feed_max_pages: int = 3
     catalog_feed_max_pages: int = 3
-    catalog_feed_min_interval_s: float = 120.0
+    catalog_feed_min_interval_s: float = 60.0
     backfill_enabled: bool = True
     backfill_max_price_cents: int = 100_000
+    backfill_max_depth: int = 2  # 6 bandes x 2^2 = 24 tranches par catégorie au plus
+    backfill_cycle_s: float = 24 * 3600
+    # Requêtes simultanées par proxy (le débit reste réglé par l'intervalle du proxy).
+    workers_per_proxy: int = 1
     catalog_refresh_interval_s: float = 6 * 3600
     catalog_ids: list[int] = Field(default_factory=list)  # vide = toutes les feuilles
 

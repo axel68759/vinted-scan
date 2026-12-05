@@ -16,6 +16,7 @@ from vscan.config import Settings, get_settings
 from vscan.db import connect_pool
 from vscan.db.migrate import migrate
 from vscan.logs import SINK, get_logger, register_secrets, setup_logging
+from vscan.scraper.engine import Engine
 
 log = get_logger("scraper")
 
@@ -55,7 +56,11 @@ async def main(settings: Settings | None = None) -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
-    tasks = [asyncio.create_task(heartbeat(pool, status), name="heartbeat")]
+    engine = Engine(settings, pool, status)
+    tasks = [
+        asyncio.create_task(heartbeat(pool, status), name="heartbeat"),
+        asyncio.create_task(engine.run(), name="engine"),
+    ]
     waiter = asyncio.create_task(stop.wait())
     done, _ = await asyncio.wait([*tasks, waiter], return_when=asyncio.FIRST_COMPLETED)
     for t in done:
