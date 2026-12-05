@@ -11,24 +11,24 @@ L'objectif de ce projet est de scraper massivement vinted pour accumuler les dat
 Règles : une ligne par commande ; des commandes qui **se terminent** et rendent un code de sortie (pas de mode `--watch`, pas de serveur qui reste ouvert) ; les mêmes que dans la CI ; ne garder que celles que tu as **vues passer** dans le projet (demande à l'agent du premier chantier lesquelles il a réellement lancées). Inutile d'y mettre `/code-review`, `/security-review` ou le skill `verify` : `WORKFLOW.md` les impose déjà.
 
 **Python**
-- Tests : `uv run pytest -q` (sans uv : `pytest -q`)
+- Tests : `uv run pytest -q` (ils démarrent seuls un Postgres de test en docker sur 127.0.0.1:55432)
 - Tests de propriétés (Hypothesis, lancés par pytest) : `uv run pytest -q tests/proprietes`
+- Parseurs sur les réponses Vinted enregistrées : `uv run pytest -q tests/fixtures`
 - Lint et format : `uv run ruff check . && uv run ruff format --check .`
-- Types : `uv run mypy .` (ou `uv run pyright`)
+- Types : `uv run mypy .`
 
-**JavaScript / TypeScript**
-- Tests : `npm test` (ou `npx vitest run`)
+**Web** (dans `web/`)
+- Tests : `npm test`
 - Lint : `npx eslint .`
 - Types : `npx tsc --noEmit`
 - Build : `npm run build`
-- Bout en bout : `npx playwright test`
 
-**Docker et services**
+**Bout en bout**
+- `make e2e` : pile docker compose contre le faux Vinted et 3 faux proxies, tests de la pile puis du navigateur (Playwright Python), puis arrêt. Sur le VPS, Chromium a besoin de `LD_LIBRARY_PATH` (voir le skill `verify`).
+
+**Docker**
 - Build : `docker compose build`
-- Démarrage et santé : `docker compose up -d && curl -fsS http://localhost:<port>/healthz`
-
-**Scrapers**
-- Rejouer les parseurs sur les pages HTML enregistrées : `uv run pytest -q tests/fixtures`
+- Démarrage et santé (pile e2e, jamais la production) : `make e2e-up && curl -fsS http://127.0.0.1:18000/healthz && make e2e-down`
 
 **Secrets** (déjà dans la CI du modèle, job `secrets`)
 - `gitleaks detect --source . --no-banner`
