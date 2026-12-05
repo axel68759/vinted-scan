@@ -10,8 +10,10 @@ import json
 import math
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+
+from vscan.text import clean_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +60,7 @@ class Catalog:
         return not self.children
 
 
-_AMOUNT_RE = re.compile(r"^\s*(\d{1,12})(?:[.,](\d{1,6}))?\s*$")
+_AMOUNT_RE = re.compile(r"^\s*(\d{1,12})(?:\.(\d{1,6}))?\s*$")
 
 
 def money_to_cents(value: Any) -> int | None:
@@ -107,7 +109,9 @@ def _opt_int(value: Any) -> int | None:
 
 def _labels(raw: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
     """Marque, taille, état depuis `item_box` (le format API n'a plus de champs dédiés)."""
-    box = raw.get("item_box") or {}
+    box = raw.get("item_box")
+    if not isinstance(box, dict):
+        box = {}
     label = str(box.get("accessibility_label") or "")
     first = box.get("first_line")
     second = str(box.get("second_line") or "")
@@ -144,7 +148,31 @@ def _safe_item_url(value: Any, item_id: int, web_url: str) -> str:
     return f"{base}/items/{item_id}"
 
 
+def _txt(value: str | None) -> str | None:
+    return clean_text(value) if value is not None else None
+
+
 def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> Item | None:
+    """Une annonce, ou None si elle est illisible. Ne lève jamais d'exception."""
+    try:
+        item = _parse_item(raw, web_url)
+    except Exception:  # filet par annonce : une donnée inattendue ne coûte qu'une annonce
+        return None
+    if item is None:
+        return None
+    return replace(
+        item,
+        title=clean_text(item.title),
+        currency=clean_text(item.currency),
+        brand=_txt(item.brand),
+        size=_txt(item.size),
+        condition=_txt(item.condition),
+        url=clean_text(item.url),
+        photo_url=_txt(item.photo_url),
+    )
+
+
+def _parse_item(raw: dict[str, Any], web_url: str) -> Item | None:
     item_id = _opt_int(raw.get("id"))
     price = money_to_cents(raw.get("price"))
     title = raw.get("title")
@@ -158,7 +186,8 @@ def parse_item(raw: dict[str, Any], web_url: str = "https://www.vinted.fr") -> I
     photo = raw.get("photo") or {}
     photo_url: str | None = None
     if isinstance(photo, dict):
-        thumbs = photo.get("thumbnails") or []
+        thumbs = photo.get("thumbnails")
+        thumbs = thumbs if isinstance(thumbs, list) else []
         for t in thumbs:
             if isinstance(t, dict) and t.get("type") == "thumb310x430" and t.get("url"):
                 photo_url = str(t["url"])
@@ -206,7 +235,9 @@ def parse_items_page(data: dict[str, Any], web_url: str = "https://www.vinted.fr
             continue
         seen.add(item.id)
         items.append(item)
-    pag = data.get("pagination") or {}
+    pag = data.get("pagination")
+    if not isinstance(pag, dict):
+        pag = {}
     return Page(
         items=items,
         current_page=_opt_int(pag.get("current_page")) or 1,

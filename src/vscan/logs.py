@@ -22,6 +22,8 @@ from typing import Any
 import asyncpg
 import structlog
 
+from vscan.text import clean_text
+
 NOTIFY_CHANNEL = "vscan_events"
 _LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
 # Tout ce qui précède le dernier « @ » après le schéma (identifiants avec « @ » ou « / » inclus).
@@ -118,24 +120,19 @@ class EventSink:
                 )
 
 
-def _clean_text(text: str) -> str:
-    # Ni caractère nul ni surrogate isolé : `jsonb` refuserait tout le lot.
-    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-
-
 def _jsonable(value: Any) -> Any:
     """Valeur acceptée par `jsonb` : texte propre, pas de NaN ni d'infini."""
     if isinstance(value, str):
-        return _clean_text(value)
+        return clean_text(value)
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, dict):
-        return {_clean_text(str(k)): _jsonable(v) for k, v in value.items()}
+        return {clean_text(str(k)): _jsonable(v) for k, v in value.items()}
     if isinstance(value, list | tuple | set):
         return [_jsonable(v) for v in value]
-    return _clean_text(str(value))
+    return clean_text(str(value))
 
 
 def to_jsonb_text(data: Any) -> str:

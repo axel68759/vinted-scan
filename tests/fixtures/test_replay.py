@@ -104,3 +104,22 @@ def test_absurd_values_are_rejected_fast() -> None:
     )
     assert time.perf_counter() - t < 0.5
     assert [(i.id, i.price_cents) for i in page.items] == [(4, 1235), (5, 700)]
+
+
+def test_unexpected_shapes_cost_one_item_at_most() -> None:
+    ok = {"id": 9, "title": "ok", "price": {"amount": "2"}}
+    page = parse_items_page(
+        {
+            "items": [
+                {"id": 1, "title": "a", "price": {"amount": "1"}, "item_box": "x"},
+                {"id": 2, "title": "b", "price": {"amount": "1"}, "photo": {"thumbnails": 5}},
+                {"id": 3, "title": "c", "price": {"amount": "1"}, "user": [1]},
+                {"id": 4, "title": "d", "price": {"amount": "1,5"}},
+                ok,
+            ],
+            "pagination": [1, 2],
+        }
+    )
+    ids = [i.id for i in page.items]
+    assert 9 in ids and 4 not in ids and page.total_entries == 0
+    assert len(page.items) + page.skipped == 5

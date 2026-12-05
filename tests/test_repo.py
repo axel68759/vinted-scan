@@ -76,3 +76,12 @@ async def test_huge_price_fits(clean: asyncpg.Pool) -> None:
 async def test_large_batch_is_chunked(clean: asyncpg.Pool) -> None:
     r = await upsert_items(clean, [item(i) for i in range(1, 1001)], source="feed")
     assert r.new == 1000 and await clean.fetchval("SELECT count(*) FROM items") == 1000
+
+
+async def test_hostile_text_is_stored(clean: asyncpg.Pool) -> None:
+    from vscan.vinted import parse_item
+
+    it = parse_item({"id": 5, "title": "a\x00b\ud800c", "price": {"amount": "1"}})
+    assert it is not None
+    assert (await upsert_items(clean, [it], source="feed")).new == 1
+    assert await clean.fetchval("SELECT title FROM items WHERE id = 5") == "ab?c"
