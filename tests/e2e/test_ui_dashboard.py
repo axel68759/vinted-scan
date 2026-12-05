@@ -1,20 +1,33 @@
 """Bout en bout dans le navigateur : le dashboard branché sur la vraie API (critères 6 et 7).
 
 Lancé par `make e2e` avec les tests de la pile (même pile docker compose, port 18000).
+Le nom du fichier le fait passer APRÈS `test_stack.py` (ordre alphabétique de pytest) : la
+pile a alors quelques minutes de vie, les stats de marché et les bonnes affaires existent, et
+le budget de 2 min du test 3 n'est pas entamé.
 Le navigateur est Chromium de Playwright (`uv run playwright install chromium`).
 """
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
-from playwright.sync_api import Browser, ConsoleMessage, Page, Route, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    ConsoleMessage,
+    Page,
+    Request,
+    Route,
+    sync_playwright,
+)
 
 pytestmark = pytest.mark.e2e
+HTTP = httpx.Client(timeout=10, trust_env=False)
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "http://127.0.0.1:18000"
@@ -51,14 +64,14 @@ def open_page(browser: Browser, errors: list[str]) -> Page:
 
     page.on("console", on_console)
     page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
-    page.on(
-        "requestfailed",
-        lambda r: (
-            errors.append(f"requestfailed: {r.url}")
-            if not r.url.endswith("/api/events/stream") and "/api/events/stream?" not in r.url
-            else None
-        ),
-    )
+
+    def on_failed(r: Request) -> None:
+        # Seule exception : le flux SSE interrompu par le changement de page (ERR_ABORTED).
+        if "/api/events/stream" in r.url and "ERR_ABORTED" in (r.failure or ""):
+            return
+        errors.append(f"requestfailed: {r.url} ({r.failure})")
+
+    page.on("requestfailed", on_failed)
 
     def photo(route: Route) -> None:
         route.fulfill(status=200, content_type="image/png", body=PIXEL)
@@ -85,10 +98,22 @@ def test_7_pages_render_from_real_api_without_console_errors(browser: Browser) -
         page.wait_for_timeout(300)  # laisse arriver les erreurs console asynchrones
         page.screenshot(path=str(SHOTS / f"{name}.png"))
         assert errors[before:] == [], f"{name} : {errors[before:]}"
-    # Contenu réel visible : le compteur d'annonces n'est pas nul.
+    # Contenu réel visible : des annonces, et des bonnes affaires (stats calculées par la pile).
     page.goto(f"{BASE}/annonces?mock=0")
     page.locator(".table-items tbody tr").first.wait_for(timeout=10_000)
     assert page.locator(".table-items tbody tr").count() > 0
+    # Les stats de marché sont calculées par la pile 30 s après le démarrage, puis toutes les
+    # 30 s : on attend qu'elles existent côté API avant de juger la page.
+    deadline = time.monotonic() + 60
+    while not HTTP.get(f"{BASE}/api/deals", params={"limit": 1}).json():
+        assert time.monotonic() < deadline, "aucune bonne affaire calculée par la pile en 60 s"
+        time.sleep(2)
+    page.goto(f"{BASE}/affaires?mock=0")
+    page.locator(".deal").first.wait_for(timeout=10_000)
+    assert page.locator(".deal").count() > 0
+    page.screenshot(path=str(SHOTS / "affaires.png"))
+    page.wait_for_timeout(300)
+    assert errors == [], errors  # y compris les erreurs tardives de la dernière page
     page.close()
 
 
@@ -99,11 +124,12 @@ def test_6_live_line_appears_in_browser_under_5s(browser: Browser) -> None:
     page.goto(f"{BASE}/live?mock=0")
     page.locator(".log-row").first.wait_for(timeout=10_000)
     page.wait_for_function(NOT_LOADING, timeout=10_000)
-    before = page.locator(".log-row").count()
+    # La dernière ligne change (pas le nombre de lignes : la liste est plafonnée à 1 000).
+    last = "(() => { const r = document.querySelectorAll('.log-row'); return r.length ?"
+    last += " r[r.length - 1].textContent : ''; })()"
+    before = page.evaluate(last)
     t0 = time.monotonic()
-    page.wait_for_function(
-        f"document.querySelectorAll('.log-row').length > {before}", timeout=5_000
-    )
+    page.wait_for_function(f"{last} !== {json.dumps(before)}", timeout=5_000)
     elapsed = time.monotonic() - t0
     page.screenshot(path=str(SHOTS / "live-direct.png"))
     assert elapsed < 5
