@@ -7,7 +7,7 @@ cookie est probablement brûlé) ou sur 401 (jeton expiré : une seule nouvelle 
 from __future__ import annotations
 
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -141,7 +141,26 @@ class Fetcher:
         self.pool = pool
         self.metrics = metrics
         self.meter = meter or TrafficMeter()
+        # Vérification supplémentaire avant chaque envoi (le régulateur lève ScrapingHalted).
+        self.gate: Callable[[], None] | None = None
         self._clients: dict[str, VintedClient] = {}
+
+    def _check(self) -> None:
+        self.meter.check()
+        if self.gate is not None:
+            self.gate()
+
+    async def _acquire(self, exclude: Collection[str] = ()) -> ProxySlot:
+        """Réserve un proxy, en vérifiant budget et arrêt avant ET après l'attente : un arrêt
+        survenu pendant qu'on attendait un proxy libre ne laisse partir aucune requête."""
+        self._check()
+        slot = await self.pool.acquire(exclude)
+        try:
+            self._check()
+        except BaseException:
+            self.pool.unreserve(slot)
+            raise
+        return slot
 
     def client(self, slot: ProxySlot) -> VintedClient:
         if slot.label not in self._clients:
@@ -161,8 +180,7 @@ class Fetcher:
         full = {"per_page": self.settings.per_page, "order": "newest_first", **params}
         # Vérifié avant de réserver un proxy : au-delà du budget, plus rien ne part (seules les
         # requêtes déjà en vol se terminent).
-        self.meter.check()
-        slot = await self.pool.acquire(exclude)
+        slot = await self._acquire(exclude)
         started = time.perf_counter()
         status: int | None = None
         page: Page | None = None
@@ -213,8 +231,7 @@ class Fetcher:
 
     async def catalog_tree(self) -> list[dict[str, Any]]:
         """Arbre des catégories depuis la page /catalog. Lève une exception en cas d'échec."""
-        self.meter.check()
-        slot = await self.pool.acquire()
+        slot = await self._acquire()
         started = time.perf_counter()
         outcome = Outcome.NET_ERROR
         status: int | None = None

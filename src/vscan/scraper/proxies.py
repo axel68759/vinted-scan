@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import hashlib
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -136,6 +136,11 @@ class ProxyPool:
         self.slots = slots
         self._lock = asyncio.Lock()
         self._changed = asyncio.Event()
+        # Appelé (avec le libellé du proxy) quand un refus 429/403 fait ENTRER un proxy en
+        # cooldown : les refus des requêtes déjà en vol sur ce proxy ne comptent qu'une fois.
+        self.on_refusal: Callable[[str], None] | None = None
+        # Appelé (avec le libellé du proxy) à chaque réponse OK.
+        self.on_success: Callable[[str], None] | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ProxyPool:
@@ -178,9 +183,20 @@ class ProxyPool:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._changed.wait(), timeout=min(wait, 5.0))
 
+    def unreserve(self, slot: ProxySlot) -> None:
+        """Rend un proxy réservé sans qu'aucune requête soit partie (arrêt pendant l'attente)."""
+        slot.in_flight = max(0, slot.in_flight - 1)
+        self._changed.set()
+
     def release(self, slot: ProxySlot, outcome: Outcome) -> float:
         slot.in_flight = max(0, slot.in_flight - 1)
+        was_cooling = slot.in_cooldown()
         cooldown = slot.record(outcome)
+        refused = outcome in (Outcome.RATE_LIMITED, Outcome.FORBIDDEN)
+        if self.on_refusal is not None and refused and cooldown and not was_cooling:
+            self.on_refusal(slot.label)
+        elif self.on_success is not None and outcome is Outcome.OK:
+            self.on_success(slot.label)
         self._changed.set()
         return cooldown
 
