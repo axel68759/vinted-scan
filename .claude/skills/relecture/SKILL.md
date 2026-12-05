@@ -42,7 +42,7 @@ Rappelle à la revue de juger le diff contre le contrat (le diff fait-il ce que 
 - Titre : « Revue n° k ». Puis le nombre de remarques par sévérité, ou « Aucun problème trouvé ».
 - Chaque « Important » est posté **en ligne**, sur son fichier et sa ligne : c'est le fil ouvert qui bloque le merge (règle « conversations résolues »). Chaque remarque dit : l'affirmation, un scénario d'échec concret, la classe du bug.
 - Les « Nit » et « Préexistant » vont dans le résumé, pas en ligne. Un « Préexistant » devient une issue sans milestone.
-- Type de review : toujours `COMMENT`. Ne jamais approuver. (Les agents poussent avec le compte d'Axel : GitHub refuse « Request changes » sur sa propre PR, et une approbation d'agent ne vaut pas celle d'Axel.)
+- Type de review : toujours `COMMENT`. Ne jamais approuver. (Les agents poussent avec le compte axel687-agents : leurs reviews restent de type COMMENT, et l'approbation de la PR finale vers main revient à Axel.)
 
 ## 6. Ce que fait l'auteur ensuite
 
