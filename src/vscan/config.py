@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     proxy_cooldown_base_s: float = 30.0
     proxy_cooldown_max_s: float = 900.0
     request_timeout_s: float = 20.0
+    # Budget de trafic par les proxies, en octets (0 = sans limite). Une fois atteint, le
+    # scraper n'envoie plus aucune requête (il reste en vie : l'API et le dashboard marchent).
+    proxy_budget_bytes: int = 0
+    # Facteur appliqué aux octets vus par curl pour couvrir ce qu'il ne compte pas
+    # (CONNECT au proxy, poignées de main et enveloppe TLS).
+    proxy_traffic_overhead: float = 1.15
 
     per_page: int = 96
     # Vinted plafonne une recherche à 960 résultats (10 pages de 96).

@@ -14,6 +14,7 @@ import asyncpg
 from vscan.config import Settings
 from vscan.db.repo import upsert_catalogs, upsert_items
 from vscan.logs import SINK, get_logger
+from vscan.scraper.budget import BudgetExhausted, TrafficMeter
 from vscan.scraper.client import Fetcher, FetchResult
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, persist_state
@@ -41,7 +42,9 @@ class Engine:
         self.status = status
         self.proxies = ProxyPool.from_settings(settings)
         self.metrics = Metrics()
-        self.fetcher = Fetcher(settings, self.proxies, self.metrics)
+        self.meter = TrafficMeter(settings.proxy_budget_bytes, settings.proxy_traffic_overhead)
+        self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter)
+        self._budget_logged = False
         self.scheduler = Scheduler(settings, db)
         self.tasks_done = 0
         self.items_new = 0
@@ -65,10 +68,13 @@ class Engine:
 
     async def bootstrap(self) -> None:
         """Arbre des catégories (avec backoff si Vinted refuse), puis curseurs."""
+        await self.meter.load(self.db)
         delay = 10.0
-        while True:
+        while not self.meter.exhausted:
             try:
                 await self.refresh_catalogs()
+                break
+            except BudgetExhausted:
                 break
             except Exception as exc:  # réseau, blocage, format changé : on réessaie plus tard
                 known = await self.db.fetchval("SELECT count(*) FROM catalogs WHERE is_leaf")
@@ -83,6 +89,7 @@ class Engine:
                     break  # on travaille avec l'arbre déjà en base
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 600.0)
+        await self.meter.save(self.db)  # trafic de l'arbre des catégories, avant les workers
         await self.scheduler.load()
         created = await self.scheduler.ensure_cursors(await self.leaves())
         log.info(
@@ -134,16 +141,25 @@ class Engine:
             await asyncio.sleep(period)
 
     async def _refresh_tree(self) -> None:
-        await self.refresh_catalogs()
+        if self.meter.exhausted:
+            return
+        try:
+            await self.refresh_catalogs()
+        except BudgetExhausted:
+            return
         created = await self.scheduler.ensure_cursors(await self.leaves())
         if created:
             log.info("scheduler.cursors_added", created=created)
 
     async def _worker(self, idx: int) -> None:
         while True:
+            if self.meter.exhausted:
+                await self._budget_stop()
             cursor = await self.scheduler.next_task()
             try:
                 await self.execute(cursor)
+            except BudgetExhausted:
+                pass  # curseur laissé tel quel ; le worker s'arrête au tour suivant
             except Exception as exc:  # jamais de crash du worker : on replanifie plus tard
                 log.error("task.crash", key=cursor.key, error=repr(exc)[:300], worker=idx)
                 cursor.failures += 1
@@ -304,11 +320,31 @@ class Engine:
 
     # --- tâches de fond -----------------------------------------------------------------
 
+    async def _budget_stop(self) -> None:
+        """Budget de trafic atteint : le worker ne prend plus de tâche, pour toujours (le
+        processus reste en vie, sinon Docker le relancerait ; le heartbeat et l'API continuent).
+        """
+        if not self._budget_logged:
+            self._budget_logged = True
+            log.error(
+                "budget.exhausted",
+                component="budget",
+                used_bytes=self.meter.used,
+                budget_bytes=self.meter.limit,
+                hint="scraping arrêté ; relever VSCAN_PROXY_BUDGET_BYTES pour reprendre",
+            )
+            with contextlib.suppress(Exception):
+                await self._flush()
+        await asyncio.Event().wait()
+
     async def _flush(self) -> None:
+        await self.meter.save(self.db)
         await self.metrics.flush(self.db)
         await persist_state(self.db, self.proxies.slots)
         self.status.update(
-            state="running",
+            state="budget_exhausted" if self.meter.exhausted else "running",
+            proxy_traffic_bytes=self.meter.used,
+            proxy_budget_bytes=self.meter.limit,
             uptime_s=int(time.monotonic() - self.started),
             tasks_done=self.tasks_done,
             items_new=self.items_new,

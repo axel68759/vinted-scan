@@ -11,11 +11,12 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from curl_cffi.requests import AsyncSession
+from curl_cffi.requests import AsyncSession, Response
 from curl_cffi.requests.exceptions import RequestException
 
 from vscan.config import Settings
 from vscan.logs import get_logger, scrub
+from vscan.scraper.budget import TrafficMeter
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, ProxySlot
 from vscan.vinted import Page, extract_catalog_tree, parse_items_page
@@ -36,9 +37,10 @@ class FetchResult:
 class VintedClient:
     """Session Vinted attachée à un proxy."""
 
-    def __init__(self, settings: Settings, slot: ProxySlot) -> None:
+    def __init__(self, settings: Settings, slot: ProxySlot, meter: TrafficMeter) -> None:
         self.settings = settings
         self.slot = slot
+        self.meter = meter
         self._session: AsyncSession | None = None
         self._generation = -1
         web = settings.vinted_web_url.rstrip("/")
@@ -51,6 +53,19 @@ class VintedClient:
             "Origin": web,
             "Referer": f"{web}/catalog",
         }
+
+    async def _get(self, session: AsyncSession, url: str, **kw: Any) -> Response:
+        """Seul point d'envoi : le trafic est compté même si la requête échoue en route
+        (timeout, connexion coupée : curl a déjà transféré des octets)."""
+        try:
+            resp = await session.get(url, **kw)
+        except RequestException as exc:
+            partial = getattr(exc, "response", None)
+            if partial is not None:
+                self.meter.add_response(partial)
+            raise
+        self.meter.add_response(resp)
+        return resp
 
     async def close(self) -> None:
         if self._session is not None:
@@ -66,7 +81,7 @@ class VintedClient:
                 timeout=self.settings.request_timeout_s,
             )
             try:
-                resp = await session.get(self.settings.vinted_web_url.rstrip("/") + "/")
+                resp = await self._get(session, self.settings.vinted_web_url.rstrip("/") + "/")
             except BaseException:
                 await session.close()
                 raise
@@ -85,18 +100,18 @@ class VintedClient:
     async def get_json(self, path: str, params: dict[str, Any]) -> tuple[int, Any]:
         url = self.settings.vinted_api_url.rstrip("/") + path
         session = await self._session_ready()
-        resp = await session.get(url, params=params, headers=self._headers)
+        resp = await self._get(session, url, params=params, headers=self._headers)
         if resp.status_code == 401:
             log.info("session.expired", proxy=self.slot.label)
             session = await self._session_ready(force=True)
-            resp = await session.get(url, params=params, headers=self._headers)
+            resp = await self._get(session, url, params=params, headers=self._headers)
         if resp.status_code != 200:
             return resp.status_code, None
         return resp.status_code, resp.json()
 
     async def get_text(self, path: str) -> tuple[int, str]:
         session = await self._session_ready()
-        resp = await session.get(self.settings.vinted_web_url.rstrip("/") + path)
+        resp = await self._get(session, self.settings.vinted_web_url.rstrip("/") + path)
         return resp.status_code, resp.text
 
 
@@ -115,15 +130,22 @@ def classify(status: int | None) -> Outcome:
 class Fetcher:
     """Point d'entrée unique des requêtes : choisit le proxy, journalise, compte."""
 
-    def __init__(self, settings: Settings, pool: ProxyPool, metrics: Metrics) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        pool: ProxyPool,
+        metrics: Metrics,
+        meter: TrafficMeter | None = None,
+    ) -> None:
         self.settings = settings
         self.pool = pool
         self.metrics = metrics
+        self.meter = meter or TrafficMeter()
         self._clients: dict[str, VintedClient] = {}
 
     def client(self, slot: ProxySlot) -> VintedClient:
         if slot.label not in self._clients:
-            self._clients[slot.label] = VintedClient(self.settings, slot)
+            self._clients[slot.label] = VintedClient(self.settings, slot, self.meter)
         return self._clients[slot.label]
 
     async def close(self) -> None:
@@ -137,6 +159,9 @@ class Fetcher:
         peut pas écraser les champs mesurés (proxy, status, latency_ms, page…). `exclude` :
         libellés de proxies à ne pas utiliser (déjà essayés pour cette page)."""
         full = {"per_page": self.settings.per_page, "order": "newest_first", **params}
+        # Vérifié avant de réserver un proxy : au-delà du budget, plus rien ne part (seules les
+        # requêtes déjà en vol se terminent).
+        self.meter.check()
         slot = await self.pool.acquire(exclude)
         started = time.perf_counter()
         status: int | None = None
@@ -188,6 +213,7 @@ class Fetcher:
 
     async def catalog_tree(self) -> list[dict[str, Any]]:
         """Arbre des catégories depuis la page /catalog. Lève une exception en cas d'échec."""
+        self.meter.check()
         slot = await self.pool.acquire()
         started = time.perf_counter()
         outcome = Outcome.NET_ERROR
