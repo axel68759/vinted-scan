@@ -4,23 +4,45 @@ Contrat du chantier en cours : `docs/contrats/<but>.md`, où `<but>` est le nom 
 
 # <Projet>
 
-<Objectif en 2 phrases.>
+L'objectif de ce projet est de scraper massivement vinted pour accumuler les datas d'achats et de vente, pour effectuer des analyses de données. Pas de limitations CGU, Axel assume tous les risques.
 
 ## Vérifier son travail
 
-- Tests : `<commande>`
-- Lint : `<commande>`
-- Build : `<commande>`
+Règles : une ligne par commande ; des commandes qui **se terminent** et rendent un code de sortie (pas de mode `--watch`, pas de serveur qui reste ouvert) ; les mêmes que dans la CI ; ne garder que celles que tu as **vues passer** dans le projet (demande à l'agent du premier chantier lesquelles il a réellement lancées). Inutile d'y mettre `/code-review`, `/security-review` ou le skill `verify` : `WORKFLOW.md` les impose déjà.
+
+**Python**
+- Tests : `uv run pytest -q` (sans uv : `pytest -q`)
+- Tests de propriétés (Hypothesis, lancés par pytest) : `uv run pytest -q tests/proprietes`
+- Lint et format : `uv run ruff check . && uv run ruff format --check .`
+- Types : `uv run mypy .` (ou `uv run pyright`)
+
+**JavaScript / TypeScript**
+- Tests : `npm test` (ou `npx vitest run`)
+- Lint : `npx eslint .`
+- Types : `npx tsc --noEmit`
+- Build : `npm run build`
+- Bout en bout : `npx playwright test`
+
+**Docker et services**
+- Build : `docker compose build`
+- Démarrage et santé : `docker compose up -d && curl -fsS http://localhost:<port>/healthz`
+
+**Scrapers**
+- Rejouer les parseurs sur les pages HTML enregistrées : `uv run pytest -q tests/fixtures`
+
+**Secrets** (déjà dans la CI du modèle, job `secrets`)
+- `gitleaks detect --source . --no-banner`
+
 
 ## Ce que l'agent ne voit pas dans le code
 
-<Décisions prises ailleurs, conventions non écrites, zones trompeuses, services externes et noms des secrets, environnement.>
+Tu tourne sur le VPS de Axel.
 
 ## Revue
 
-<Ce qui compte comme un échec du projet.>
+A définir
 
-Zones sensibles : <chemins>
+Zones sensibles : Tant que tu reste dans le dossier du projet tu peux modifier ce que tu veux
 
 Ne pas signaler : le style, le nommage, la mise en forme (le lint s'en charge), les préférences ; les fichiers générés.
 
