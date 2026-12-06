@@ -38,4 +38,4 @@
 - [x] Étape 2 — Migration 006 `platform`, repo, stats, config (#22)
 - [x] Étape 3A — Source leboncoin, faux leboncoin, service `scraper-lbc` (#23)
 - [x] Étape 3B — API `platform` + dashboard (sélecteur global, variantes UI) (#24)
-- [ ] Étape 4 (en cours : test renforcé #25, puis PR finale) — Intégration, e2e, mutation, verify, relecture, carte, propositions, PR finale
+- [x] Étape 4 (#25, PR finale vers main ouverte) — Intégration, e2e, mutation, verify, relecture, carte, propositions, PR finale
