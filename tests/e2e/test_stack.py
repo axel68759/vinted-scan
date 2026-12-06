@@ -1,4 +1,5 @@
-"""Bout en bout : la pile docker compose complète contre le faux Vinted (critères 3 à 6).
+"""Bout en bout : la pile docker compose complète contre le faux Vinted et le faux leboncoin
+(critères 3 à 6 du contrat scraper-h24 ; critère 3 du contrat leboncoin).
 
 Lancer avec `make e2e` (construit et démarre la pile, lance ces tests, l'arrête).
 Les tests sont ordonnés : ils suivent la vie d'une même pile.
@@ -22,6 +23,7 @@ pytestmark = pytest.mark.e2e
 ROOT = Path(__file__).resolve().parents[2]
 API = "http://127.0.0.1:18000"
 FAKE = "http://127.0.0.1:18080"
+FAKE_LBC = "http://127.0.0.1:18081"
 COMPOSE = [
     "docker",
     "compose",
@@ -71,8 +73,8 @@ def wait_for[T](cond: Callable[[], T], timeout: float, step: float = 1.0) -> T:
         time.sleep(step)
 
 
-def item_count() -> int:
-    return int(sql("SELECT count(*) FROM items"))
+def item_count(platform: str = "vinted") -> int:
+    return int(sql(f"SELECT count(*) FROM items WHERE platform = '{platform}'"))
 
 
 def cursor_pages(where: str) -> dict[str, int]:
@@ -113,7 +115,9 @@ def test_3_thousand_items_in_two_minutes_without_duplicates() -> None:
     elapsed = (datetime.now(UTC) - started).total_seconds()
     assert reached, f"{item_count()} annonces seulement"
     assert elapsed < 120, f"1 000 annonces atteintes en {elapsed:.0f} s"
-    dups = sql("SELECT count(*) FROM (SELECT id FROM items GROUP BY id HAVING count(*) > 1) d")
+    dups = sql(
+        "SELECT count(*) FROM (SELECT 1 FROM items GROUP BY platform, id HAVING count(*) > 1) d"
+    )
     assert dups == "0"
 
 
@@ -144,7 +148,7 @@ def test_4_blocked_proxy_cools_down_and_scraping_continues() -> None:
 
 def test_5_no_proxy_secret_in_logs() -> None:
     """Contrainte : aucune URL ni identifiant de proxy dans les logs (stdout et base)."""
-    logs = compose("logs", "--no-color", "scraper")
+    logs = compose("logs", "--no-color", "scraper", "scraper-lbc")
     stored = sql("SELECT coalesce(string_agg(data::text, ' '), '') FROM scrape_events")
     for secret in PROXY_SECRETS:
         assert secret not in logs, secret
@@ -191,7 +195,11 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     # et suffirait à rendre le conteneur « healthy »).
     assert wait_for(
         lambda: (
-            sql(f"SELECT started_at > '{killed_at}'::timestamptz FROM scraper_heartbeat") == "t"
+            sql(
+                f"SELECT started_at > '{killed_at}'::timestamptz FROM scraper_heartbeat"
+                " WHERE platform = 'vinted'"
+            )
+            == "t"
         ),
         timeout=60,
     ), "pas de heartbeat du scraper relancé"
@@ -223,3 +231,35 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     assert not regressed, f"tranches reparties en arrière (sauvegardée, reprise) : {regressed}"
     n = item_count()
     assert wait_for(lambda: item_count() > n, timeout=60), "pas de reprise après le kill"
+
+
+def test_7_leboncoin_thousand_items_beside_vinted() -> None:
+    """Contrat leboncoin, critère 3 : faux leboncoin et faux Vinted en parallèle -> au moins
+    1 000 annonces leboncoin, 0 doublon sur (platform, id), et Vinted continue."""
+    started = container_started_at("scraper-lbc")
+    reached = wait_for(lambda: item_count("leboncoin") >= 1000, timeout=120)
+    elapsed = (datetime.now(UTC) - started).total_seconds()
+    assert reached, f"{item_count('leboncoin')} annonces leboncoin seulement"
+    assert elapsed < 180, f"1 000 annonces leboncoin atteintes en {elapsed:.0f} s"
+    dups = sql(
+        "SELECT count(*) FROM (SELECT 1 FROM items GROUP BY platform, id HAVING count(*) > 1) d"
+    )
+    assert dups == "0"
+    # Données leboncoin : ville et catégorie lues dans l'annonce, rien sur Vinted.
+    row = sql(
+        "SELECT count(*) FILTER (WHERE city IS NULL OR catalog_id IS NULL), "
+        "(SELECT count(*) FROM items WHERE platform = 'vinted' AND city IS NOT NULL) "
+        "FROM items WHERE platform = 'leboncoin'"
+    )
+    assert row == "0|0", row
+    n = item_count("vinted")
+    assert wait_for(lambda: item_count("vinted") > n, timeout=60), "Vinted s'est arrêté"
+    # Deux scrapers, deux heartbeats frais, et l'API les montre séparément.
+    beats = HTTP.get(f"{API}/api/platforms").json()
+    assert {b["platform"]: bool(b["scraper"] and b["scraper"]["healthy"]) for b in beats} == {
+        "vinted": True,
+        "leboncoin": True,
+    }
+    lbc = HTTP.get(f"{API}/api/items", params={"platform": "leboncoin", "limit": 5}).json()
+    assert lbc["items"] and all(it["platform"] == "leboncoin" for it in lbc["items"])
+    assert HTTP.get(f"{FAKE_LBC}/__admin/stats").json()["requests"], "aucune requête au faux"

@@ -1,5 +1,5 @@
-# Surcharge de bout en bout : la pile complète contre le faux Vinted et 3 faux proxies.
-# Aucun accès réseau vers Vinted. Projet compose séparé (-p vscan-e2e) : rien de partagé
+# Surcharge de bout en bout : la pile complète contre le faux Vinted, le faux leboncoin et 3 faux
+# proxies. Aucun accès réseau vers Vinted ni leboncoin. Projet compose séparé (-p vscan-e2e) : rien de partagé
 # avec la pile de production (volumes, ports).
 #   make e2e   (ou make e2e-up / make e2e-test / make e2e-down)
 x-e2e: &e2e
@@ -38,6 +38,17 @@ services:
       timeout: 3s
       retries: 20
 
+  fake-leboncoin:
+    <<: *e2e
+    command: ["python", "-m", "tests.fake_leboncoin.server"]
+    environment: { FAKE_INITIAL: "8000", FAKE_RATE: "10", PORT: "8080" }
+    ports: ["127.0.0.1:18081:8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/__admin/stats', timeout=3)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   fake-proxies:
     <<: *e2e
     command: ["python", "-m", "tests.fake_vinted.proxy", "9001:p1", "9002:p2", "9003:p3"]
@@ -54,6 +65,21 @@ services:
       fake-vinted: { condition: service_healthy }
       fake-proxies: { condition: service_healthy }
     environment: *scraper-env
+
+  # En e2e, le scraper leboncoin tourne toujours, contre le faux leboncoin, par les mêmes faux
+  # proxies (chaque processus a son propre pool : rien n'est partagé).
+  scraper-lbc:
+    <<: *e2e
+    profiles: !reset []
+    depends_on:
+      db: { condition: service_healthy }
+      fake-leboncoin: { condition: service_healthy }
+      fake-proxies: { condition: service_healthy }
+    environment:
+      <<: *scraper-env
+      VSCAN_PLATFORM: leboncoin
+      VSCAN_LBC_WEB_URL: http://fake-leboncoin:8080
+      VSCAN_LBC_API_URL: http://fake-leboncoin:8080
 
   api:
     <<: *e2e
