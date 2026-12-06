@@ -80,7 +80,7 @@ Les événements récents, du plus récent au plus ancien. `level` est le niveau
 
 Chaque nouvel événement arrive en `event: log`, avec `id:` = son id et `data:` = le même objet que ci-dessus (avec `platform`). Avec `?platform=`, seuls les événements de cette plateforme passent (rattrapage compris) ; les ids des autres plateformes sont sautés, donc les `id:` reçus ne se suivent pas.
 
-Un `event: ping` est envoyé à l'ouverture, puis après 15 s sans événement. Il porte lui aussi un `id:` : celui du dernier événement envoyé.
+Un `event: ping` est envoyé à l'ouverture, puis après 15 s sans événement. Il porte lui aussi un `id:` : celui du dernier événement vu. En vue filtrée, cet id compte aussi les événements des autres plateformes, et un ping part au moins toutes les 15 s tant que l'autre plateforme écrit ; le client reprend après cet id.
 
 Reprise :
 - `?last_id=N` rejoue tout ce qui suit N (sans plafond), puis passe au direct ;

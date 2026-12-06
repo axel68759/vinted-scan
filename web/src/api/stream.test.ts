@@ -18,8 +18,8 @@ class FakeEventSource {
   addEventListener(type: string, fn: (e: unknown) => void) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
   }
-  emit(type: string, data?: unknown) {
-    for (const fn of this.listeners.get(type) ?? []) fn({ data: JSON.stringify(data) });
+  emit(type: string, data?: unknown, lastEventId = "") {
+    for (const fn of this.listeners.get(type) ?? []) fn({ data: JSON.stringify(data), lastEventId });
   }
   close() {
     this.readyState = FakeEventSource.CLOSED;
@@ -55,6 +55,19 @@ describe("flux live : reprise sans trou", () => {
   it("demande au serveur de filtrer la plateforme, reconnexion comprise", () => {
     const off = httpApi.stream(() => {}, undefined, 42, "leboncoin");
     expect(FakeEventSource.all[0].url).toBe("/api/events/stream?last_id=42&platform=leboncoin");
+    off();
+  });
+
+  it("une réouverture repart de l'id porté par le dernier ping", () => {
+    const off = httpApi.stream(() => {}, undefined, 10, "leboncoin");
+    const first = FakeEventSource.all[0];
+    first.emit("log", ev(11));
+    first.emit("ping", {}, "500"); // lignes Vinted vues et sautées par le serveur
+    first.emit("ping", {}, "abc");
+    first.readyState = FakeEventSource.CLOSED;
+    first.emit("error");
+    vi.advanceTimersByTime(1000);
+    expect(FakeEventSource.all[1].url).toBe("/api/events/stream?last_id=500&platform=leboncoin");
     off();
   });
 

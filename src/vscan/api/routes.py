@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -12,7 +13,8 @@ import asyncpg
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from vscan.api.events import PING_S, Broadcaster, event_row, sse
+from vscan.api import events as sse_events
+from vscan.api.events import Broadcaster, event_row, sse
 from vscan.config import Settings
 from vscan.sources.base import PLATFORMS, Platform
 from vscan.stats import find_deals, market_overview, subtree_filter
@@ -330,11 +332,12 @@ async def events_stream(
                     yield sse("log", data, ev_id)
             # Avec un id : un client qui n'a encore reçu aucune ligne reprend d'ici s'il est coupé.
             yield sse("ping", "{}", sent)
+            last_out = time.monotonic()
             while True:
                 if await request.is_disconnected():
                     return
                 try:
-                    payload = await asyncio.wait_for(q.get(), timeout=PING_S)
+                    payload = await asyncio.wait_for(q.get(), timeout=sse_events.PING_S)
                 except TimeoutError:
                     # Filet : des NOTIFY perdus (listener reconnecté) sont relus depuis la base.
                     async for ev_id, data in catch_up(sent):
@@ -359,6 +362,11 @@ async def events_stream(
                             sent = gap_id
                             yield sse("log", data, gap_id)
                     sent = ev_id
+                    # Le ping porte l'id vu : sans lui, un flux filtré dont l'autre plateforme
+                    # écrit sans cesse ne recevrait rien, et sa reprise repartirait de loin.
+                    if time.monotonic() - last_out >= sse_events.PING_S:
+                        last_out = time.monotonic()
+                        yield sse("ping", "{}", sent)
                     continue
                 if ev_id > sent + 1:
                     # Trou dans les ids : on relit la base (un trou peut aussi venir d'un

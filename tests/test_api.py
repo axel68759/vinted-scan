@@ -16,6 +16,7 @@ from pydantic import SecretStr
 
 from tests.fake_vinted.harness import free_port
 from tests.test_stats import seed
+from vscan.api import events as sse_events
 from vscan.api.main import create_app
 from vscan.config import Settings
 from vscan.logs import write_events
@@ -373,6 +374,70 @@ async def test_sse_platform_filter_skips_other_platforms(seeded: asyncpg.Pool, d
             await asyncio.wait_for(reader, 5)
         assert [(p, n) for _, p, n in got] == [("leboncoin", "l.old"), ("leboncoin", "l.live")]
         assert got[0][0] < got[1][0]
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+async def test_sse_filtered_stream_pings_seen_id_and_reads_gaps(
+    seeded: asyncpg.Pool, db_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Flux filtré (revue n° 2 de #24) : pendant que l'autre plateforme écrit sans cesse, des
+    pings partent avec l'id vu ; et une ligne de la plateforme demandée dont le NOTIFY s'est
+    perdu est relue quand une ligne de l'autre plateforme révèle le trou."""
+    monkeypatch.setattr(sse_events, "PING_S", 0.5)
+    s = Settings(database_url=SecretStr(db_dsn), web_dist="/nonexistent")
+    port = free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(s), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:  # noqa: ASYNC110  (serveur dans un autre thread)
+        await asyncio.sleep(0.05)
+
+    def ev(name: str) -> dict[str, object]:
+        return {"ts": datetime.now(UTC), "level": "info", "component": "client", "event": name}
+
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as c:
+            pings: list[int] = []
+            logs: list[str] = []
+            done = asyncio.Event()
+
+            async def read() -> None:
+                params = {"platform": "leboncoin"}
+                async with c.stream("GET", "/api/events/stream", params=params) as r:
+                    event, last_seen = None, 0
+                    async for line in r.aiter_lines():
+                        if line.startswith("id: "):
+                            last_seen = int(line[4:])
+                        elif line.startswith("event: "):
+                            event = line[7:]
+                            if event == "ping":
+                                pings.append(last_seen)
+                        elif line.startswith("data: ") and event == "log":
+                            logs.append(json.loads(line[6:])["event"])
+                        if done.is_set() and logs:
+                            return
+
+            reader = asyncio.create_task(read())
+            await asyncio.sleep(0.3)
+            # Vinted écrit toutes les 0,1 s pendant 1,5 s : jamais 0,5 s de silence.
+            for i in range(15):
+                await write_events(seeded, [{**ev(f"v{i}"), "data": {}}], "vinted")
+                await asyncio.sleep(0.1)
+            last_vinted = await seeded.fetchval("SELECT max(id) FROM scrape_events")
+            assert len(pings) >= 2 and pings[0] < pings[-1] <= last_vinted, pings
+            # Une ligne leboncoin sans NOTIFY, puis une ligne Vinted notifiée : le trou est relu.
+            await seeded.execute(
+                "INSERT INTO scrape_events (ts, level, component, event, data, platform)"
+                " VALUES (now(), 'info', 'client', 'l.silent', '{}', 'leboncoin')"
+            )
+            done.set()
+            await write_events(seeded, [{**ev("v.after"), "data": {}}], "vinted")
+            await asyncio.wait_for(reader, 5)
+        assert logs == ["l.silent"]
     finally:
         server.should_exit = True
         thread.join(5)

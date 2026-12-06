@@ -78,6 +78,12 @@ export const httpApi: Api = {
           // ligne illisible : ignorée
         }
       });
+      // Le ping porte l'id vu par le serveur (ids des autres plateformes compris, en vue
+      // filtrée) : une réouverture repart de là, pas du dernier log reçu.
+      es.addEventListener("ping", (msg) => {
+        const id = Number((msg as MessageEvent<string>).lastEventId);
+        if (Number.isSafeInteger(id) && id > 0 && (seen === null || id > seen)) seen = id;
+      });
     };
     open();
     return () => {
