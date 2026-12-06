@@ -48,7 +48,7 @@ def _digest(rows: list[asyncpg.Record], base_url: str) -> str:
     return h.hexdigest()
 
 
-async def snapshot(pool: asyncpg.Pool, base_url: str) -> dict[str, object]:
+async def snapshot(pool: asyncpg.Pool, base_url: str, queries: list[str]) -> dict[str, object]:
     items = await pool.fetch(f"SELECT {ITEM_COLS} FROM items ORDER BY id")
     cursors = await pool.fetch(f"SELECT {CURSOR_COLS} FROM scrape_cursors ORDER BY key")
     cats = await pool.fetch(f"SELECT {CATALOG_COLS} FROM catalogs ORDER BY id")
@@ -61,6 +61,10 @@ async def snapshot(pool: asyncpg.Pool, base_url: str) -> dict[str, object]:
         "catalogs": len(cats),
         "catalogs_sha256": _digest(cats, base_url),
         "price_history_rows": history,
+        # Les requêtes elles-mêmes : une borne de prix décalée ne change pas toujours les
+        # annonces trouvées (le faux Vinted est petit), mais elle change la requête.
+        "queries": len(queries),
+        "queries_sha256": hashlib.sha256("\n".join(queries).encode()).hexdigest(),
     }
 
 
@@ -87,7 +91,7 @@ async def test_vinted_inchange_apres_refactor(clean: asyncpg.Pool) -> None:
                 await engine.execute(sched.cursors[pending[0]])
         finally:
             await engine.fetcher.close()
-        snap = await snapshot(clean, h.url)
+        snap = await snapshot(clean, h.url, list(h.fake.queries))
     if os.environ.get("VSCAN_GOLDEN_WRITE"):
         GOLDEN.write_text(json.dumps(snap, indent=2) + "\n")
     expected = json.loads(GOLDEN.read_text())

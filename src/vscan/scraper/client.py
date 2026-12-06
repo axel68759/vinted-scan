@@ -1,4 +1,5 @@
-"""Client Vinted (curl_cffi, empreinte TLS de navigateur) et `Fetcher` : proxy + requête + logs.
+"""Client HTTP d'une source (curl_cffi, empreinte TLS de navigateur) et `Fetcher` : proxy +
+requête + logs. Ce qui est propre à une plateforme vit dans `vscan.sources`.
 
 Une session HTTP par proxy. La session est (re)créée au premier usage, après un 403 (le
 cookie est probablement brûlé) ou sur 401 (jeton expiré : une seule nouvelle tentative).
@@ -19,7 +20,8 @@ from vscan.logs import get_logger, scrub
 from vscan.scraper.budget import TrafficMeter
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool, ProxySlot
-from vscan.vinted import Page, extract_catalog_tree, parse_items_page
+from vscan.sources import make_source
+from vscan.sources.base import Catalog, HttpRequest, Page, SearchQuery, Source
 
 log = get_logger("client")
 
@@ -34,31 +36,27 @@ class FetchResult:
     error: str | None = None
 
 
-class VintedClient:
-    """Session Vinted attachée à un proxy."""
+class SourceClient:
+    """Session d'une source attachée à un proxy."""
 
-    def __init__(self, settings: Settings, slot: ProxySlot, meter: TrafficMeter) -> None:
+    def __init__(
+        self, settings: Settings, source: Source, slot: ProxySlot, meter: TrafficMeter
+    ) -> None:
         self.settings = settings
+        self.source = source
         self.slot = slot
         self.meter = meter
         self._session: AsyncSession | None = None
         self._generation = -1
-        web = settings.vinted_web_url.rstrip("/")
-        self._headers = {
-            "Accept": "application/json, text/plain, */*",
-            "Accept-Language": f"{settings.locale},fr;q=0.9",
-            "Platform": "web",
-            "X-Next-App": "marketplace-web",
-            "Locale": settings.locale,
-            "Origin": web,
-            "Referer": f"{web}/catalog",
-        }
 
     async def _get(self, session: AsyncSession, url: str, **kw: Any) -> Response:
+        return await self._send(session, "GET", url, **kw)
+
+    async def _send(self, session: AsyncSession, method: str, url: str, **kw: Any) -> Response:
         """Seul point d'envoi : le trafic est compté même si la requête échoue en route
         (timeout, connexion coupée : curl a déjà transféré des octets)."""
         try:
-            resp = await session.get(url, **kw)
+            resp = await session.request(method, url, **kw)  # type: ignore[arg-type]
         except RequestException as exc:
             partial = getattr(exc, "response", None)
             if partial is not None:
@@ -81,14 +79,14 @@ class VintedClient:
                 timeout=self.settings.request_timeout_s,
             )
             try:
-                resp = await self._get(session, self.settings.vinted_web_url.rstrip("/") + "/")
+                resp = await self._get(session, self.source.warmup_url())
             except BaseException:
                 await session.close()
                 raise
             # La session n'est gardée qu'une fois la page d'accueil obtenue.
             self._session = session
             self._generation = self.slot.session_generation
-            has_token = "access_token_web" in session.cookies
+            has_token = self.source.session_token(session.cookies)
             log.info(
                 "session.new",
                 proxy=self.slot.label,
@@ -97,21 +95,25 @@ class VintedClient:
             )
         return self._session
 
-    async def get_json(self, path: str, params: dict[str, Any]) -> tuple[int, Any]:
-        url = self.settings.vinted_api_url.rstrip("/") + path
+    async def get_json(self, req: HttpRequest) -> tuple[int, Any]:
+        kw: dict[str, Any] = {"headers": self.source.headers()}
+        if req.params is not None:
+            kw["params"] = req.params
+        if req.json is not None:
+            kw["json"] = req.json
         session = await self._session_ready()
-        resp = await self._get(session, url, params=params, headers=self._headers)
+        resp = await self._send(session, req.method, req.url, **kw)
         if resp.status_code == 401:
             log.info("session.expired", proxy=self.slot.label)
             session = await self._session_ready(force=True)
-            resp = await self._get(session, url, params=params, headers=self._headers)
+            resp = await self._send(session, req.method, req.url, **kw)
         if resp.status_code != 200:
             return resp.status_code, None
         return resp.status_code, resp.json()
 
-    async def get_text(self, path: str) -> tuple[int, str]:
+    async def get_text(self, url: str) -> tuple[int, str]:
         session = await self._session_ready()
-        resp = await self._get(session, self.settings.vinted_web_url.rstrip("/") + path)
+        resp = await self._get(session, url)
         return resp.status_code, resp.text
 
 
@@ -136,14 +138,16 @@ class Fetcher:
         pool: ProxyPool,
         metrics: Metrics,
         meter: TrafficMeter | None = None,
+        source: Source | None = None,
     ) -> None:
         self.settings = settings
+        self.source = source or make_source(settings)
         self.pool = pool
         self.metrics = metrics
         self.meter = meter or TrafficMeter()
         # Vérification supplémentaire avant chaque envoi (le régulateur lève ScrapingHalted).
         self.gate: Callable[[], None] | None = None
-        self._clients: dict[str, VintedClient] = {}
+        self._clients: dict[str, SourceClient] = {}
 
     def _check(self) -> None:
         self.meter.check()
@@ -162,9 +166,9 @@ class Fetcher:
             raise
         return slot
 
-    def client(self, slot: ProxySlot) -> VintedClient:
+    def client(self, slot: ProxySlot) -> SourceClient:
         if slot.label not in self._clients:
-            self._clients[slot.label] = VintedClient(self.settings, slot, self.meter)
+            self._clients[slot.label] = SourceClient(self.settings, self.source, slot, self.meter)
         return self._clients[slot.label]
 
     async def close(self) -> None:
@@ -172,12 +176,11 @@ class Fetcher:
             await c.close()
 
     async def items(
-        self, params: dict[str, Any], *, exclude: Collection[str] = (), **ctx: Any
+        self, query: SearchQuery, *, exclude: Collection[str] = (), **ctx: Any
     ) -> FetchResult:
-        """`GET /svc-catalogue/items`. `ctx` (kind, catalog_id…) s'ajoute aux logs ; il ne
-        peut pas écraser les champs mesurés (proxy, status, latency_ms, page…). `exclude` :
+        """Une page de recherche de la source. `ctx` (kind, catalog_id…) s'ajoute aux logs ; il
+        ne peut pas écraser les champs mesurés (proxy, status, latency_ms, page…). `exclude` :
         libellés de proxies à ne pas utiliser (déjà essayés pour cette page)."""
-        full = {"per_page": self.settings.per_page, "order": "newest_first", **params}
         # Vérifié avant de réserver un proxy : au-delà du budget, plus rien ne part (seules les
         # requêtes déjà en vol se terminent).
         slot = await self._acquire(exclude)
@@ -186,11 +189,11 @@ class Fetcher:
         page: Page | None = None
         error: str | None = None
         try:
-            status, data = await self.client(slot).get_json("/svc-catalogue/items", full)
+            status, data = await self.client(slot).get_json(self.source.search(query))
             outcome = classify(status)
             if outcome is Outcome.OK:
                 try:
-                    page = parse_items_page(data, self.settings.vinted_web_url)
+                    page = self.source.parse_page(data, query)
                 except (ValueError, TypeError, AttributeError) as exc:
                     outcome, error = Outcome.PARSE_ERROR, repr(exc)
         except RequestException as exc:
@@ -205,7 +208,7 @@ class Fetcher:
             "proxy": slot.label,
             "status": status,
             "latency_ms": latency_ms,
-            "page": full.get("page"),
+            "page": query.page,
         }
         if error is not None:
             error = scrub(error)  # les erreurs curl citent l'hôte du proxy
@@ -229,25 +232,29 @@ class Fetcher:
             )
         return FetchResult(outcome, status, slot.label, latency_ms, page, error)
 
-    async def catalog_tree(self) -> list[dict[str, Any]]:
-        """Arbre des catégories depuis la page /catalog. Lève une exception en cas d'échec."""
+    async def catalogs(self) -> dict[int, Catalog]:
+        """Catégories de la source (page web, ou liste connue sans requête). Lève une exception
+        en cas d'échec."""
+        url = self.source.catalogs_url()
+        if url is None:
+            return self.source.parse_catalogs(None)
         slot = await self._acquire()
         started = time.perf_counter()
         outcome = Outcome.NET_ERROR
         status: int | None = None
         try:
-            status, html = await self.client(slot).get_text("/catalog")
+            status, html = await self.client(slot).get_text(url)
             outcome = classify(status)
             if outcome is not Outcome.OK:
-                raise RuntimeError(f"/catalog a répondu {status}")
+                raise RuntimeError(f"catégories : la page a répondu {status}")
             try:
-                return extract_catalog_tree(html)
+                return self.source.parse_catalogs(html)
             except Exception:
                 outcome = Outcome.PARSE_ERROR
                 raise
         except RequestException as exc:
             outcome = Outcome.NET_ERROR
-            raise RuntimeError(f"/catalog injoignable : {scrub(str(exc))[:200]}") from None
+            raise RuntimeError(f"catégories injoignables : {scrub(str(exc))[:200]}") from None
         finally:
             latency_ms = int((time.perf_counter() - started) * 1000)
             self.pool.release(slot, outcome)

@@ -7,6 +7,7 @@ from vscan.config import Settings
 from vscan.scraper.client import Fetcher
 from vscan.scraper.metrics import Metrics
 from vscan.scraper.proxies import Outcome, ProxyPool
+from vscan.sources.base import SearchQuery
 
 
 def settings_for(url: str, proxies: list[str]) -> Settings:
@@ -28,11 +29,11 @@ async def test_fetch_items_through_proxies_and_cooldown(clean: asyncpg.Pool) -> 
         metrics = Metrics()
         fetcher = Fetcher(s, pool, metrics)
         try:
-            r = await fetcher.items({"page": 1}, kind="test")
+            r = await fetcher.items(SearchQuery(page=1), kind="test")
             assert r.outcome is Outcome.OK and r.page is not None and len(r.page.items) == 96
             # Le proxy p2 est bloqué côté Vinted : il part en cooldown, les autres continuent.
             h.admin("/__admin/fail", proxy="p2", status=429, seconds=60)
-            results = [await fetcher.items({"page": 1}, kind="test") for _ in range(12)]
+            results = [await fetcher.items(SearchQuery(page=1), kind="test") for _ in range(12)]
             blocked = [x for x in results if x.outcome is Outcome.RATE_LIMITED]
             assert len(blocked) == 1
             assert sum(1 for x in results if x.outcome is Outcome.OK) == 11
@@ -55,14 +56,14 @@ async def test_session_renewed_on_401_and_catalog_tree() -> None:
         s = settings_for(h.url, [])
         fetcher = Fetcher(s, ProxyPool.from_settings(s), Metrics())
         try:
-            assert (await fetcher.items({"page": 1})).outcome is Outcome.OK
+            assert (await fetcher.items(SearchQuery(page=1))).outcome is Outcome.OK
             client = next(iter(fetcher._clients.values()))
             assert client._session is not None
             client._session.cookies.clear()  # jeton perdu -> 401 -> nouvelle session
-            r = await fetcher.items({"page": 2})
+            r = await fetcher.items(SearchQuery(page=2))
             assert r.outcome is Outcome.OK and r.page is not None and r.page.current_page == 2
-            tree = await fetcher.catalog_tree()
-            assert [n["title"] for n in tree] == ["Femmes", "Hommes"]
+            cats = await fetcher.catalogs()
+            assert [c.title for c in cats.values() if c.parent_id is None] == ["Femmes", "Hommes"]
         finally:
             await fetcher.close()
 
@@ -71,7 +72,7 @@ async def test_network_error_is_classified_not_raised() -> None:
     s = settings_for("http://127.0.0.1:9", [])  # port fermé
     fetcher = Fetcher(s, ProxyPool.from_settings(s), Metrics())
     try:
-        r = await fetcher.items({"page": 1})
+        r = await fetcher.items(SearchQuery(page=1))
         assert r.outcome is Outcome.NET_ERROR and r.error
     finally:
         await fetcher.close()
@@ -103,10 +104,10 @@ async def test_dead_proxy_host_never_logged(capsys: object) -> None:
     s = settings_for("http://127.0.0.1:9", [f"http://user:pw@{host}:3128"])
     fetcher = Fetcher(s, ProxyPool.from_settings(s), Metrics())
     try:
-        r = await fetcher.items({"page": 1}, kind="test")
+        r = await fetcher.items(SearchQuery(page=1), kind="test")
         assert r.outcome is Outcome.NET_ERROR and r.error and host not in r.error
         try:
-            await fetcher.catalog_tree()
+            await fetcher.catalogs()
         except RuntimeError as exc:
             assert host not in str(exc)
     finally:
@@ -120,7 +121,7 @@ async def test_ctx_cannot_clobber_measured_fields() -> None:
         s = settings_for(h.url, [])
         fetcher = Fetcher(s, ProxyPool.from_settings(s), Metrics())
         try:
-            r = await fetcher.items({"page": 2}, page=99, proxy="x", kind="test")
+            r = await fetcher.items(SearchQuery(page=2), page=99, proxy="x", kind="test")
             assert r.outcome is Outcome.OK and r.page is not None and r.page.current_page == 2
         finally:
             await fetcher.close()

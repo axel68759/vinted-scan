@@ -3,7 +3,12 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from tests.fake_vinted.server import LEAVES, Fake, create_app
-from vscan.vinted import extract_catalog_tree, flatten_catalogs, iter_leaves, parse_items_page
+from vscan.sources.vinted import (
+    extract_catalog_tree,
+    flatten_catalogs,
+    iter_leaves,
+    parse_items_page,
+)
 
 
 def test_fake_server_matches_parser() -> None:

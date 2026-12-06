@@ -5,5 +5,7 @@
   "cursors_sha256": "5aca595aab5a63e50066a4c534dd4cdf7607da54598c42c3150376e0d57c490e",
   "catalogs": 20,
   "catalogs_sha256": "988811498b29257b05a21ea43904046333c5e08d85fc5e064488459fc474c340",
-  "price_history_rows": 3000
+  "price_history_rows": 3000,
+  "queries": 89,
+  "queries_sha256": "e6534ecd7133f636f16be5cb6ccb521e5e229bef5521c5a72468a109cc7482a9"
 }

@@ -7,8 +7,8 @@ import asyncpg
 from tests.test_repo import item
 from vscan.config import Settings
 from vscan.db.repo import upsert_catalogs, upsert_items
+from vscan.sources.vinted import Catalog
 from vscan.stats import compute_market_stats, find_deals, market_overview, refresh_market_snapshot
-from vscan.vinted import Catalog
 
 
 async def seed(pool: asyncpg.Pool) -> None:
