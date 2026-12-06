@@ -77,8 +77,8 @@ def item_count(platform: str = "vinted") -> int:
     return int(sql(f"SELECT count(*) FROM items WHERE platform = '{platform}'"))
 
 
-def cursor_pages(where: str) -> dict[str, int]:
-    rows = sql(f"SELECT key, page FROM scrape_cursors WHERE {where}")
+def cursor_pages(where: str, platform: str = "vinted") -> dict[str, int]:
+    rows = sql(f"SELECT key, page FROM scrape_cursors WHERE platform = '{platform}' AND ({where})")
     return {k: int(v) for k, v in (line.split("|") for line in rows.splitlines() if line)}
 
 
@@ -216,7 +216,8 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
         rows = sql(
             "SELECT data->>'catalog_id', data->>'price_from', coalesce(data->>'price_to', 'inf'),"
             " data->>'page' FROM scrape_events"
-            " WHERE event IN ('backfill.page', 'backfill.done', 'backfill.split')"
+            " WHERE platform = 'vinted'"
+            " AND event IN ('backfill.page', 'backfill.done', 'backfill.split')"
             f" AND ts > '{restarted_at}'::timestamptz ORDER BY id"
         )
         first: dict[str, int] = {}
@@ -236,11 +237,9 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
 def test_7_leboncoin_thousand_items_beside_vinted() -> None:
     """Contrat leboncoin, critère 3 : faux leboncoin et faux Vinted en parallèle -> au moins
     1 000 annonces leboncoin, 0 doublon sur (platform, id), et Vinted continue."""
-    started = container_started_at("scraper-lbc")
+    # Le contrat n'impose pas de durée : on attend au plus 2 min à partir d'ici.
     reached = wait_for(lambda: item_count("leboncoin") >= 1000, timeout=120)
-    elapsed = (datetime.now(UTC) - started).total_seconds()
     assert reached, f"{item_count('leboncoin')} annonces leboncoin seulement"
-    assert elapsed < 180, f"1 000 annonces leboncoin atteintes en {elapsed:.0f} s"
     dups = sql(
         "SELECT count(*) FROM (SELECT 1 FROM items GROUP BY platform, id HAVING count(*) > 1) d"
     )

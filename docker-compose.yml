@@ -63,8 +63,15 @@ services:
       VSCAN_DB_HOST: db
       VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
       VSCAN_DATABASE_URL: ""
+      # .env est partagé avec le scraper Vinted : tout réglage propre à une plateforme est
+      # remplacé ici, pour que leboncoin n'hérite jamais des proxies, catégories ou débits
+      # de Vinted.
       VSCAN_PROXY_URLS: ${VSCAN_LBC_PROXY_URLS:-}
+      VSCAN_PROXY_FILE: ${VSCAN_LBC_PROXY_FILE:-}
       VSCAN_PROXY_BUDGET_BYTES: ${VSCAN_LBC_PROXY_BUDGET_BYTES:-0}
+      VSCAN_CATALOG_IDS: ${VSCAN_LBC_CATALOG_IDS:-[]}
+      VSCAN_WORKERS_PER_PROXY: ${VSCAN_LBC_WORKERS_PER_PROXY:-1}
+      VSCAN_BOOST_MIN_INTERVAL_S: ${VSCAN_LBC_BOOST_MIN_INTERVAL_S:-0}
     healthcheck:
       test: ["CMD", "python", "-m", "vscan.scraper.health"]
       interval: 15s

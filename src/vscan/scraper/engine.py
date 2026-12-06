@@ -155,7 +155,19 @@ class Engine:
         if self.governor is not None:
             background.append(self._every(self.settings.boost_tick_s, self._regulate, "regulate"))
         workers = [self._worker(i) for i in range(n_workers)]
-        log.info("engine.start", workers=n_workers, proxies=len(self.proxies.slots))
+        log.info(
+            "engine.start",
+            platform=self.platform,
+            workers=n_workers,
+            proxies=len(self.proxies.slots),
+        )
+        if self.platform == "leboncoin" and not self.settings.proxy_list():
+            log.warning(
+                "engine.no_proxy",
+                component="client",
+                hint="leboncoin sans proxy : connexion directe depuis l'IP du VPS, refusée par"
+                " Datadome et risquée pour Vinted (docs/deploiement.md, section Leboncoin)",
+            )
         try:
             await asyncio.gather(*background, *workers)
         finally:
