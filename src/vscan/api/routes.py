@@ -40,10 +40,23 @@ def _iso(v: datetime | None) -> str | None:
 PlatformQ = Annotated[Platform | None, Query()]
 
 
-def _need_platform(catalog_id: int | None, platform: Platform | None) -> None:
-    """Les ids de catégorie ne sont uniques que dans une plateforme."""
-    if catalog_id is not None and platform is None:
-        raise HTTPException(422, "catalog_id demande aussi platform")
+async def _resolve_platform(
+    db: asyncpg.Pool, catalog_id: int | None, platform: Platform | None
+) -> Platform | None:
+    """Les ids de catégorie ne sont uniques que dans une plateforme. Sans `platform`, on prend
+    celle qui a cette catégorie (le dashboard d'avant le chantier n'envoie que `catalog_id`) ;
+    422 si l'id existe dans plusieurs plateformes."""
+    if catalog_id is None or platform is not None:
+        return platform
+    found = [
+        r["platform"]
+        for r in await db.fetch("SELECT DISTINCT platform FROM catalogs WHERE id = $1", catalog_id)
+    ]
+    if len(found) > 1:
+        raise HTTPException(422, "catalog_id ambigu entre plateformes : préciser platform")
+    # Catégorie inconnue : aucun résultat, comme avant (la plateforme est alors indifférente).
+    resolved: Platform = found[0] if found else PLATFORMS[0]
+    return resolved
 
 
 def _scraper(hb: asyncpg.Record) -> dict[str, Any]:
@@ -116,8 +129,10 @@ async def overview(request: Request, platform: PlatformQ = None) -> dict[str, An
     beats = await db.fetch(
         "SELECT platform, started_at, last_beat_at, version, status,"
         " extract(epoch FROM now() - last_beat_at) AS age FROM scraper_heartbeat"
-        " WHERE ($1::text IS NULL OR platform = $1) ORDER BY platform",
+        " WHERE ($1::text IS NULL OR platform = $1)"
+        " ORDER BY array_position($2::text[], platform), platform",
         platform,
+        list(PLATFORMS),
     )
     items = await db.fetchrow(
         """
@@ -192,7 +207,8 @@ async def overview(request: Request, platform: PlatformQ = None) -> dict[str, An
     requests_total = int(req["requests"])
     errors = requests_total - int(req["ok"])
     return {
-        # `scraper` : celui de la plateforme demandée (le premier sans filtre) ; `scrapers` : tous.
+        # `scraper` : celui de la plateforme demandée, sans filtre le premier dans l'ordre fixe
+        # des plateformes (Vinted d'abord) ; `scrapers` : tous.
         "scraper": scrapers[0] if scrapers else never,
         "scrapers": scrapers,
         "items": {
@@ -452,8 +468,8 @@ async def market(
     days: Annotated[int, Query(ge=1, le=365)] = 30,
     platform: PlatformQ = None,
 ) -> dict[str, Any]:
-    _need_platform(catalog_id, platform)
     db = _db(request)
+    platform = await _resolve_platform(db, catalog_id, platform)
     if catalog_id is None and days == _settings(request).stats_window_days:
         snap = await db.fetchrow(
             "SELECT payload, computed_at FROM market_snapshot WHERE scope = $1",
@@ -476,7 +492,7 @@ async def deals(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     platform: PlatformQ = None,
 ) -> list[dict[str, Any]]:
-    _need_platform(catalog_id, platform)
+    platform = await _resolve_platform(_db(request), catalog_id, platform)
     s = _settings(request)
     rows = await find_deals(
         _db(request),
@@ -494,10 +510,12 @@ async def deals(
 
 
 _SORTS = {
-    "recent": "i.first_seen_at DESC, i.id DESC",  # même instant pour toute une page
-    "price_asc": "i.price_cents ASC, i.id",
-    "price_desc": "i.price_cents DESC, i.id",
-    "favourites": "i.favourite_count DESC NULLS LAST, i.id",
+    # Départage par (plateforme, id) : un même id peut exister sur deux plateformes, et la
+    # pagination par OFFSET doit rester stable.
+    "recent": "i.first_seen_at DESC, i.id DESC, i.platform",  # même instant pour une page
+    "price_asc": "i.price_cents ASC, i.id, i.platform",
+    "price_desc": "i.price_cents DESC, i.id, i.platform",
+    "favourites": "i.favourite_count DESC NULLS LAST, i.id, i.platform",
 }
 
 
@@ -514,7 +532,7 @@ async def items(
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     platform: PlatformQ = None,
 ) -> dict[str, Any]:
-    _need_platform(catalog_id, platform)
+    platform = await _resolve_platform(_db(request), catalog_id, platform)
     where = """
         WHERE ($1::text IS NULL OR to_tsvector('simple', i.title) @@ plainto_tsquery('simple', $1))
           AND {subtree}

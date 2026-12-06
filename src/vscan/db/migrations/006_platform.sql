@@ -70,3 +70,7 @@ ALTER TABLE rate_control DROP CONSTRAINT rate_control_pkey;
 ALTER TABLE rate_control DROP CONSTRAINT IF EXISTS rate_control_id_check;
 ALTER TABLE rate_control DROP COLUMN id;
 ALTER TABLE rate_control ADD PRIMARY KEY (platform);
+
+-- Statistiques de la nouvelle colonne tout de suite : l'API estime le nombre d'annonces par
+-- plateforme depuis pg_stats (sinon, comptage exact de toute la table jusqu'à l'autoanalyze).
+ANALYZE items (platform, catalog_id);

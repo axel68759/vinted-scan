@@ -95,9 +95,54 @@ def test_rest_endpoints_shapes(client: TestClient) -> None:
     vinted_cat = {"catalog_id": 1, "platform": "vinted"}
     assert client.get("/api/items", params=vinted_cat).json()["total"] == 37
     assert [d["id"] for d in client.get("/api/deals", params=vinted_cat).json()] == [1]
-    # Une catégorie sans plateforme est ambiguë (les ids se recouvrent entre plateformes).
+    # Sans plateforme, une catégorie qui n'existe que dans une plateforme y est cherchée (le
+    # dashboard d'avant le chantier n'envoie que catalog_id)…
+    assert client.get("/api/items", params={"catalog_id": 1}).json()["total"] == 37
+
+
+def test_ambiguous_catalog_needs_platform(client: TestClient, db_dsn: str) -> None:
+    """Un id de catégorie présent dans deux plateformes : sans `platform`, 422."""
+
+    async def add() -> None:
+        conn = await asyncpg.connect(db_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO catalogs (platform, id, title, depth, is_leaf, path)"
+                " VALUES ('leboncoin', 1, 'Autre', 0, true, 'Autre')"
+            )
+        finally:
+            await conn.close()
+
+    asyncio.run(add())
     for path in ("/api/items", "/api/deals", "/api/market"):
         assert client.get(path, params={"catalog_id": 1}).status_code == 422
+    vinted_cat = {"catalog_id": 1, "platform": "vinted"}
+    assert client.get("/api/items", params=vinted_cat).json()["total"] == 37
+    lbc_cat = {"catalog_id": 1, "platform": "leboncoin"}
+    assert client.get("/api/items", params=lbc_cat).json()["total"] == 0
+
+
+def test_overview_scraper_is_vinted_first_even_with_a_stale_leboncoin(
+    client: TestClient, db_dsn: str
+) -> None:
+    """Revue #22 : sans filtre, `scraper` ne dépend pas de l'ordre alphabétique."""
+
+    async def add() -> None:
+        conn = await asyncpg.connect(db_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO scraper_heartbeat (platform, started_at, last_beat_at, version)"
+                " VALUES ('leboncoin', now() - interval '1 day', now() - interval '1 day', '0.1')"
+            )
+        finally:
+            await conn.close()
+
+    asyncio.run(add())
+    o = client.get("/api/overview").json()
+    assert o["scraper"]["platform"] == "vinted" and o["scraper"]["healthy"] is True
+    assert [x["platform"] for x in o["scrapers"]] == ["vinted", "leboncoin"]
+    lbc = client.get("/api/overview", params={"platform": "leboncoin"}).json()
+    assert lbc["scraper"]["healthy"] is False and lbc["items"]["total"] == 0
 
 
 def test_recent_sort_pages_without_duplicates(client: TestClient) -> None:

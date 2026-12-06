@@ -168,6 +168,10 @@ async def test_migration_006_keeps_vinted_data() -> None:
         )
         assert await conn.fetchval("SELECT level FROM rate_control WHERE platform = 'vinted'") == 1
         assert await conn.fetchval("SELECT scope FROM market_snapshot") == "vinted"
+        # Revue #22 : statistiques de la colonne dès la migration (estimations de l'API).
+        assert await conn.fetchval(
+            "SELECT count(*) FROM pg_stats WHERE tablename = 'items' AND attname = 'platform'"
+        )
         assert await conn.fetchval("SELECT sum(price_cents) FROM items") == 100 * 500 * 501 // 2
     finally:
         await conn.close()
