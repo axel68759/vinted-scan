@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncpg
+import pytest
 
 from tests.test_repo import item
 from vscan.config import Settings
@@ -100,3 +101,36 @@ async def test_deal_filters_measured_on_real_data(clean: asyncpg.Pool) -> None:
     assert 7 in {d["id"] for d in wide}
     saving = await find_deals(clean, min_group=20, max_ratio=0.9, min_saving_cents=1000)
     assert 7 not in {d["id"] for d in saving} and 1 in {d["id"] for d in saving}
+
+
+async def test_snapshot_all_is_not_recomputed_while_alone(
+    clean: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seule plateforme en base : `all` reprend l'instantané de la plateforme, sans second calcul
+    (plusieurs minutes à 12 M d'annonces). Dès qu'une autre plateforme a des annonces, `all` est
+    recalculé et les compte."""
+    import vscan.stats as stats
+
+    await seed(clean)
+    calls: list[object] = []
+    real = stats.market_overview
+
+    async def spy(*a: object, **kw: object) -> dict[str, object]:
+        calls.append(kw.get("platform"))
+        return await real(*a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(stats, "market_overview", spy)
+    await refresh_market_snapshot(clean, 30)
+    assert calls == ["vinted"]
+    snap = {r[0]: r[1] for r in await clean.fetch("SELECT scope, payload FROM market_snapshot")}
+    assert snap["all"] == snap["vinted"]
+
+    await clean.execute(
+        "INSERT INTO items (platform, id, title, price_cents, url, source)"
+        " VALUES ('leboncoin', 1, 'x', 1000, 'https://e/1', 'test')"
+    )
+    calls.clear()
+    await refresh_market_snapshot(clean, 30)
+    assert calls == ["vinted", None]
+    snap = {r[0]: r[1] for r in await clean.fetch("SELECT scope, payload FROM market_snapshot")}
+    assert snap["all"] != snap["vinted"]

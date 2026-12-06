@@ -94,13 +94,18 @@ async def platforms(request: Request) -> list[dict[str, Any]]:
     return out
 
 
+# Au-delà, les comptes de l'API sont estimés ou lus dans les métriques : un parcours de
+# `items` coûte des dizaines de secondes à 12 M d'annonces.
+EXACT_MAX = 100_000
+
+
 async def _count_items(db: asyncpg.Pool, platform: Platform | None) -> int:
     """Nombre d'annonces : exact sur une petite table, estimé (statistiques de Postgres, sans
     parcours) sur une grande."""
     est = await db.fetchval(
         "SELECT greatest(reltuples, 0)::bigint FROM pg_class WHERE relname = 'items'"
     )
-    if not est or est <= 100_000:
+    if not est or est <= EXACT_MAX:
         return int(
             await db.fetchval(
                 "SELECT count(*) FROM items WHERE ($1::text IS NULL OR platform = $1)", platform
@@ -136,17 +141,31 @@ async def overview(request: Request, platform: PlatformQ = None) -> dict[str, An
         platform,
         list(PLATFORMS),
     )
-    items = await db.fetchrow(
-        """
-        SELECT count(*) FILTER (WHERE first_seen_at > now() - interval '1 hour') AS last_hour,
-               count(*) AS last_24h
-        FROM items WHERE first_seen_at > now() - interval '24 hours'
-          AND ($1::text IS NULL OR platform = $1)
-        """,
-        platform,
-    )
     total = await _count_items(db, platform)
-    if total <= 100_000:
+    if total <= EXACT_MAX:
+        items = await db.fetchrow(
+            """
+            SELECT count(*) FILTER (WHERE first_seen_at > now() - interval '1 hour') AS last_hour,
+                   count(*) AS last_24h
+            FROM items WHERE first_seen_at > now() - interval '24 hours'
+              AND ($1::text IS NULL OR platform = $1)
+            """,
+            platform,
+        )
+    else:
+        # Grande table : les nouvelles annonces comptées par le scraper, minute par minute
+        # (`metrics_minute`, quelques milliers de lignes) au lieu d'un parcours de `items`.
+        items = await db.fetchrow(
+            """
+            SELECT coalesce(sum(items_new) FILTER (WHERE minute > now() - interval '1 hour'),
+                            0)::bigint AS last_hour,
+                   coalesce(sum(items_new), 0)::bigint AS last_24h
+            FROM metrics_minute WHERE minute > now() - interval '24 hours'
+              AND ($1::text IS NULL OR platform = $1)
+            """,
+            platform,
+        )
+    if total <= EXACT_MAX:
         with_catalog = await db.fetchval(
             "SELECT count(*) FROM items WHERE catalog_id IS NOT NULL"
             " AND ($1::text IS NULL OR platform = $1)",

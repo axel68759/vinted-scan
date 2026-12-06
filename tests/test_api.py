@@ -57,6 +57,26 @@ def client(db_dsn: str, seeded: asyncpg.Pool) -> Iterator[TestClient]:
         yield c
 
 
+async def test_overview_on_a_large_table_reads_new_items_from_metrics(
+    seeded: asyncpg.Pool, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Au-delà de EXACT_MAX annonces, les nouvelles annonces sur 1 h / 24 h viennent de
+    `metrics_minute` (parcourir `items` prenait 50 s à 12 M d'annonces en production)."""
+    from vscan.api import routes
+
+    monkeypatch.setattr(routes, "EXACT_MAX", 0)
+    await seeded.execute(
+        "INSERT INTO metrics_minute (minute, platform, proxy, items_new) VALUES"
+        " (date_trunc('minute', now()) - interval '3 hours', 'vinted', 'p01-aaaa', 5),"
+        " (date_trunc('minute', now()) - interval '30 hours', 'vinted', 'p01-aaaa', 1000),"
+        " (date_trunc('minute', now()), 'leboncoin', 'l1', 7)"
+    )
+    o = client.get("/api/overview").json()["items"]
+    assert (o["last_hour"], o["last_24h"]) == (12 + 7, 12 + 5 + 7)
+    v = client.get("/api/overview", params={"platform": "vinted"}).json()["items"]
+    assert (v["last_hour"], v["last_24h"]) == (12, 12 + 5)
+
+
 def test_rest_endpoints_shapes(client: TestClient) -> None:
     o = client.get("/api/overview").json()
     assert o["scraper"]["healthy"] is True and o["scraper"]["state"] == "running"

@@ -14,7 +14,7 @@ from typing import Any
 
 import asyncpg
 
-from vscan.sources.base import Platform
+from vscan.sources.base import PLATFORMS, Platform
 
 MIN_GROUP_STORED = 5  # en dessous, le groupe n'est même pas gardé
 
@@ -168,9 +168,18 @@ async def refresh_market_snapshot(
     pool: asyncpg.Pool, days: int, platform: Platform = "vinted"
 ) -> None:
     """Instantané de la plateforme du scraper, et celui de toutes les plateformes (`all`) :
-    chaque scraper le recalcule, le dernier écrit gagne (même résultat)."""
-    for scope, only in ((platform, platform), ("all", None)):
-        payload = await market_overview(pool, days, platform=only)
+    chaque scraper le recalcule, le dernier écrit gagne (même résultat). Tant qu'aucune autre
+    plateforme n'a d'annonce, `all` est le même instantané : il n'est pas recalculé (le calcul
+    parcourt la fenêtre entière, plusieurs minutes à 12 M d'annonces)."""
+    mine = await market_overview(pool, days, platform=platform)
+    others = [p for p in PLATFORMS if p != platform]
+    # Une recherche d'index par plateforme (clé primaire (platform, id)), jamais un parcours.
+    alone = True
+    for other in others:
+        if await pool.fetchval("SELECT EXISTS (SELECT 1 FROM items WHERE platform = $1)", other):
+            alone = False
+    every = mine if alone else await market_overview(pool, days, platform=None)
+    for scope, payload in ((platform, mine), ("all", every)):
         await pool.execute(
             """
             INSERT INTO market_snapshot (scope, payload, computed_at) VALUES ($2, $1::jsonb, now())
