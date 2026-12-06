@@ -33,9 +33,9 @@
 
 ## Avancement (reprise : partir de la première case non cochée)
 
-- [ ] Étape 0 — Sonde leboncoin, fixtures, `docs/leboncoin-api.md`
-- [ ] Étape 1 — Abstraction `Source`, Vinted déplacé, test différentiel
-- [ ] Étape 2 — Migration 006 `platform`, repo, stats, config
-- [ ] Étape 3A — Source leboncoin, faux leboncoin, service `scraper-lbc`
-- [ ] Étape 3B — API `platform` + dashboard (sélecteur global, variantes UI)
-- [ ] Étape 4 — Intégration, e2e, mutation, verify, relecture, carte, propositions, PR finale
+- [x] Étape 0 — Sonde leboncoin, fixtures, `docs/leboncoin-api.md` (#20)
+- [x] Étape 1 — Abstraction `Source`, Vinted déplacé, test différentiel (#21)
+- [x] Étape 2 — Migration 006 `platform`, repo, stats, config (#22)
+- [x] Étape 3A — Source leboncoin, faux leboncoin, service `scraper-lbc` (#23)
+- [x] Étape 3B — API `platform` + dashboard (sélecteur global, variantes UI) (#24)
+- [ ] Étape 4 (en cours : test renforcé #25, puis PR finale) — Intégration, e2e, mutation, verify, relecture, carte, propositions, PR finale
