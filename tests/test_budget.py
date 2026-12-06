@@ -16,9 +16,10 @@ from tests.test_engine import settings_for
 from vscan.config import Settings
 from vscan.logs import setup_logging
 from vscan.scraper.budget import BudgetExhausted, TrafficMeter
-from vscan.scraper.client import VintedClient
+from vscan.scraper.client import SourceClient
 from vscan.scraper.engine import Engine
 from vscan.scraper.proxies import ProxyPool
+from vscan.sources import make_source
 
 
 def resp(**sizes: int) -> SimpleNamespace:
@@ -123,7 +124,7 @@ async def test_traffic_of_a_request_that_times_out_is_counted() -> None:
         s = Settings(vinted_web_url=url, vinted_api_url=url, request_timeout_s=1.0)
         meter = TrafficMeter(limit_bytes=10**9, overhead=1.0)
         slot = ProxyPool.from_settings(s).slots[0]
-        client = VintedClient(s, slot, meter)
+        client = SourceClient(s, make_source(s), slot, meter)
         session = AsyncSession(timeout=1.0)
         try:
             with pytest.raises(RequestException):

@@ -5,7 +5,7 @@ from decimal import Decimal
 from hypothesis import given
 from hypothesis import strategies as st
 
-from vscan.vinted import money_to_cents, parse_item
+from vscan.sources.vinted import money_to_cents, parse_item
 
 
 @given(st.decimals(min_value=0, max_value=10**6, places=2, allow_nan=False))

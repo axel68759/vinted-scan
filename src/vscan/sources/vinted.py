@@ -1,4 +1,5 @@
-"""Lecture des réponses Vinted : annonces (`/svc-catalogue/items`) et arbre des catégories.
+"""Source Vinted : lecture des réponses (`/svc-catalogue/items`, arbre des catégories) et
+construction des recherches.
 
 Formats observés le 2026-12-05 (voir docs/vinted-api.md). Le parsing est tolérant :
 une annonce mal formée est ignorée (et comptée), jamais fatale.
@@ -9,55 +10,35 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
+from vscan.config import Settings
+from vscan.sources.base import (
+    Catalog,
+    HttpRequest,
+    Item,
+    Page,
+    Platform,
+    SearchQuery,
+    iter_leaves,
+)
 from vscan.text import clean_text
 
-
-@dataclass(frozen=True, slots=True)
-class Item:
-    id: int
-    title: str
-    price_cents: int
-    currency: str
-    total_price_cents: int | None
-    brand: str | None
-    size: str | None
-    condition: str | None
-    seller_id: int | None
-    seller_business: bool | None
-    url: str
-    photo_url: str | None
-    favourite_count: int | None
-    view_count: int | None
-    promoted: bool
-
-
-@dataclass(frozen=True, slots=True)
-class Page:
-    items: list[Item]
-    current_page: int
-    total_pages: int
-    total_entries: int
-    per_page: int
-    skipped: int = 0
-
-
-@dataclass(slots=True)
-class Catalog:
-    id: int
-    title: str
-    url: str | None
-    parent_id: int | None
-    depth: int
-    path: str
-    children: list[int] = field(default_factory=list)
-
-    @property
-    def is_leaf(self) -> bool:
-        return not self.children
+__all__ = [
+    "Catalog",
+    "Item",
+    "Page",
+    "VintedSource",
+    "extract_catalog_tree",
+    "flatten_catalogs",
+    "iter_leaves",
+    "money_to_cents",
+    "parse_item",
+    "parse_items_page",
+    "search_params",
+]
 
 
 _AMOUNT_RE = re.compile(r"^\s*(\d{1,12})(?:\.(\d{1,6}))?\s*$")
@@ -316,5 +297,55 @@ def flatten_catalogs(tree: list[dict[str, Any]]) -> dict[int, Catalog]:
     return out
 
 
-def iter_leaves(catalogs: dict[int, Catalog]) -> Iterator[Catalog]:
-    return (c for c in catalogs.values() if c.is_leaf)
+class VintedSource:
+    """Vinted : session ouverte par la page d'accueil (cookie `access_token_web`), recherche
+    par `GET /svc-catalogue/items`, arbre des catégories dans la page `/catalog`."""
+
+    name: Platform = "vinted"
+    has_global_feed = True
+
+    def __init__(self, settings: Settings) -> None:
+        self.web = settings.vinted_web_url.rstrip("/")
+        self.api = settings.vinted_api_url.rstrip("/")
+        self.per_page = settings.per_page
+        self.pagination_cap = settings.pagination_cap
+        self._headers = {
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": f"{settings.locale},fr;q=0.9",
+            "Platform": "web",
+            "X-Next-App": "marketplace-web",
+            "Locale": settings.locale,
+            "Origin": self.web,
+            "Referer": f"{self.web}/catalog",
+        }
+
+    def warmup_url(self) -> str:
+        return self.web + "/"
+
+    def session_token(self, cookies: Mapping[str, str]) -> bool:
+        return "access_token_web" in cookies
+
+    def headers(self) -> dict[str, str]:
+        return self._headers
+
+    def search(self, query: SearchQuery) -> HttpRequest:
+        params: dict[str, Any] = {
+            "per_page": self.per_page,
+            "order": "newest_first",
+            **search_params(
+                page=query.page,
+                catalog_id=query.catalog_id,
+                price_from_cents=query.price_from_cents,
+                price_to_cents=query.price_to_cents,
+            ),
+        }
+        return HttpRequest("GET", self.api + "/svc-catalogue/items", params=params)
+
+    def parse_page(self, data: Any, query: SearchQuery) -> Page:
+        return parse_items_page(data, self.web)
+
+    def catalogs_url(self) -> str | None:
+        return self.web + "/catalog"
+
+    def parse_catalogs(self, text: str | None) -> dict[int, Catalog]:
+        return flatten_catalogs(extract_catalog_tree(text or ""))

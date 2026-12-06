@@ -12,7 +12,7 @@ from vscan.logs import SINK, setup_logging
 from vscan.scraper.engine import Engine
 from vscan.scraper.proxies import Outcome
 from vscan.scraper.scheduler import Scheduler
-from vscan.vinted import search_params
+from vscan.sources.base import SearchQuery
 
 
 def settings_for(url: str, proxies: list[str], **kw: object) -> Settings:
@@ -171,7 +171,7 @@ async def test_unreachable_proxy_is_not_retried_for_the_same_page(clean: asyncpg
         # relance repartirait sur p1.
         p2.next_at = time.monotonic() + 1.0
         before = p1.requests_total
-        r = await engine._fetch(search_params(page=1), kind="global_feed")
+        r = await engine._fetch(SearchQuery(page=1), kind="global_feed")
         assert r.outcome is Outcome.OK and r.proxy == p2.label
         assert p1.requests_total - before == 1
         await engine.fetcher.close()

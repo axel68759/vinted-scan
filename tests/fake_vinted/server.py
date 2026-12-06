@@ -117,6 +117,8 @@ class Fake:
     failures: dict[str, tuple[int, float]] = field(default_factory=dict)
     requests: dict[str, int] = field(default_factory=dict)
     cache: list[dict[str, Any]] = field(default_factory=list)
+    # Paramètres de chaque recherche reçue, dans l'ordre (test différentiel).
+    queries: list[str] = field(default_factory=list)
 
     def count(self) -> int:
         return self.initial + int(self.rate * (time.monotonic() - self.started))
@@ -203,6 +205,7 @@ def create_app(fake: Fake | None = None) -> FastAPI:
         if not request.cookies.get("access_token_web"):
             return JSONResponse({"code": "UNAUTHORIZED"}, status_code=401)
         q = request.query_params
+        state.queries.append(json.dumps(sorted(q.multi_items())))
         try:
             page = int(q.get("page", "1"))
             per_page = min(int(q.get("per_page", "96")), 96)

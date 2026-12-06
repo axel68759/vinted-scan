@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import asyncpg
 
 from vscan.db import Conn
-from vscan.vinted import Catalog, Item
+from vscan.sources.base import Catalog, Item
 
 
 @dataclass(frozen=True, slots=True)

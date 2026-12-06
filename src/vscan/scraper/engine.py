@@ -26,8 +26,9 @@ from vscan.scraper.scheduler import (
     next_interval,
     retry_delay,
 )
+from vscan.sources import make_source
+from vscan.sources.base import SearchQuery, iter_leaves
 from vscan.stats import compute_market_stats, refresh_market_snapshot
-from vscan.vinted import flatten_catalogs, iter_leaves, search_params
 
 log = get_logger("scheduler")
 
@@ -44,7 +45,8 @@ class Engine:
         self.proxies = ProxyPool.from_settings(settings)
         self.metrics = Metrics()
         self.meter = TrafficMeter(settings.proxy_budget_bytes, settings.proxy_traffic_overhead)
-        self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter)
+        self.source = make_source(settings)
+        self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter, self.source)
         self._budget_logged = False
         self._saved_level = 0
         self.governor: RateGovernor | None = None
@@ -66,7 +68,7 @@ class Engine:
                     raise ScrapingHalted
 
             self.fetcher.gate = gate
-        self.scheduler = Scheduler(settings, db)
+        self.scheduler = Scheduler(settings, db, global_feed=self.source.has_global_feed)
         self.tasks_done = 0
         self.items_new = 0
         self.started = time.monotonic()
@@ -80,15 +82,14 @@ class Engine:
         return [r["id"] for r in rows]
 
     async def refresh_catalogs(self) -> int:
-        tree = await self.fetcher.catalog_tree()
-        cats = flatten_catalogs(tree)
+        cats = await self.fetcher.catalogs()
         n = await upsert_catalogs(self.db, cats)
         leaves = sum(1 for _ in iter_leaves(cats))
         log.info("catalogs.refresh", component="catalogs", catalogs=n, leaves=leaves)
         return n
 
     async def bootstrap(self) -> None:
-        """Arbre des catégories (avec backoff si Vinted refuse), puis curseurs."""
+        """Arbre des catégories (avec backoff si la plateforme refuse), puis curseurs."""
         await self.meter.load(self.db)
         if self.governor is not None:
             level = await self.db.fetchval("SELECT level FROM rate_control WHERE id = 1")
@@ -225,7 +226,7 @@ class Engine:
         failed = False
         for page in range(1, max_pages + 1):
             r = await self._fetch(
-                search_params(page=page, catalog_id=c.catalog_id),
+                SearchQuery(page=page, catalog_id=c.catalog_id),
                 kind=c.kind,
                 catalog_id=c.catalog_id,
             )
@@ -241,7 +242,7 @@ class Engine:
             updated_total += updated - attributed
             page_full_new = bool(r.page.items) and fresh == len(r.page.items)
             # On s'arrête dès qu'on retombe sur des annonces connues ou en fin de résultats.
-            if not page_full_new or len(r.page.items) < self.settings.per_page // 2:
+            if not page_full_new or len(r.page.items) < self.source.per_page // 2:
                 break
         c.runs += 1
         if failed and pages == 0:
@@ -277,7 +278,7 @@ class Engine:
             failed=failed,
         )
 
-    async def _fetch(self, params: dict[str, Any], **ctx: Any) -> FetchResult:
+    async def _fetch(self, query: SearchQuery, **ctx: Any) -> FetchResult:
         """Une page, relancée tout de suite sur un AUTRE proxy si celui-ci est bloqué (429/403)
         ou injoignable, tant qu'un proxy sain jamais essayé pour cette page existe (au plus
         RETRY_OTHER_PROXY essais).
@@ -288,18 +289,18 @@ class Engine:
         """
         attempts = min(RETRY_OTHER_PROXY, len(self.proxies.slots))
         tried: set[str] = set()
-        r = await self.fetcher.items(params, **ctx)
+        r = await self.fetcher.items(query, **ctx)
         for attempt in range(2, attempts + 1):
             tried.add(r.proxy)
             if r.outcome not in RETRYABLE or self.proxies.healthy_count(exclude=tried) == 0:
                 break
             log.info("request.retry", component="client", attempt=attempt, after=r.proxy, **ctx)
-            r = await self.fetcher.items(params, exclude=frozenset(tried), **ctx)
+            r = await self.fetcher.items(query, exclude=frozenset(tried), **ctx)
         return r
 
     async def _backfill_page(self, c: Cursor) -> None:
         r = await self._fetch(
-            search_params(
+            SearchQuery(
                 page=c.page,
                 catalog_id=c.catalog_id,
                 price_from_cents=c.price_from_cents,
@@ -330,7 +331,7 @@ class Engine:
             updated=updated,
             total=r.page.total_entries,
         )
-        if c.page == 1 and r.page.total_entries >= self.settings.pagination_cap:
+        if c.page == 1 and r.page.total_entries >= self.source.pagination_cap:
             children = await self.scheduler.split(c)
             if children:
                 log.info("backfill.split", children=[ch.key for ch in children], **fields)

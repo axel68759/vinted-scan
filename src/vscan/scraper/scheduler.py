@@ -122,9 +122,10 @@ _COLUMNS = (
 
 
 class Scheduler:
-    def __init__(self, settings: Settings, db: asyncpg.Pool) -> None:
+    def __init__(self, settings: Settings, db: asyncpg.Pool, *, global_feed: bool = True) -> None:
         self.settings = settings
         self.db = db
+        self.global_feed = global_feed
         self.cursors: dict[str, Cursor] = {}
         self.in_flight: set[str] = set()
         self._wake = asyncio.Event()
@@ -158,7 +159,7 @@ class Scheduler:
                 raise
             log.info("scheduler.cursors_removed", removed=len(gone))
         new: list[Cursor] = []
-        if GLOBAL_KEY not in self.cursors:
+        if self.global_feed and GLOBAL_KEY not in self.cursors:
             new.append(Cursor(GLOBAL_KEY, "global_feed", None, next_run_at=now))
         for i, cid in enumerate(leaves):
             if feed_key(cid) not in self.cursors:
