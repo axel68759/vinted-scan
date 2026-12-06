@@ -50,7 +50,7 @@ Le dashboard n'a pas d'authentification : il ne doit jamais être lié à `0.0.0
 - **Estimation** : octets de chaque requête et réponse vus par curl (corps compressés, en-têtes), multipliés par `VSCAN_PROXY_TRAFFIC_OVERHEAD` (1,15 par défaut) pour le CONNECT et l'enveloppe TLS. Compare avec le compteur du fournisseur après le premier run, puis ajuste le facteur.
 - **À la coupure** : l'événement `budget.exhausted` apparaît dans les logs (page Live). Les requêtes déjà en vol se terminent, puis plus rien ne part. Le processus reste en vie, et le dashboard reste consultable.
 - **Le compteur est en base** (`proxy_traffic`) : un redémarrage ne le remet pas à zéro. Des paliers `proxy.traffic` (10 %, 20 %…) sont journalisés.
-- **Reprendre** : relever le budget dans `.env`, puis `docker compose up -d scraper`. Pour remettre le compteur à zéro : `docker compose exec db psql -U vscan -d vscan -c "UPDATE proxy_traffic SET bytes = 0"`.
+- **Reprendre** : relever le budget dans `.env`, puis `docker compose up -d scraper`. Pour remettre le compteur à zéro : `docker compose exec db psql -U vscan -d vscan -c "UPDATE proxy_traffic SET bytes = 0 WHERE platform = 'vinted'"` (un compteur par plateforme).
 
 ## Régulateur de débit
 
@@ -76,7 +76,7 @@ puis `docker compose up -d scraper`.
   - mettre `VSCAN_BOOST_MIN_INTERVAL_S=0` désactive le régulateur, donc aussi l'arrêt, sans remettre le niveau à zéro.
 - **Le niveau est gardé en base** (`rate_control`) : un redémarrage ne le remet pas à zéro. Pour repartir de zéro :
   ```sh
-  docker compose exec db psql -U vscan -d vscan -c "UPDATE rate_control SET level = 0"
+  docker compose exec db psql -U vscan -d vscan -c "UPDATE rate_control SET level = 0 WHERE platform = 'vinted'"
   docker compose restart scraper
   ```
 

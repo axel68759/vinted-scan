@@ -23,7 +23,10 @@ class BudgetExhausted(Exception):
 
 
 class TrafficMeter:
-    def __init__(self, limit_bytes: int = 0, overhead: float = 1.0) -> None:
+    def __init__(
+        self, limit_bytes: int = 0, overhead: float = 1.0, platform: str = "vinted"
+    ) -> None:
+        self.platform = platform  # un compteur par plateforme (une ligne de proxy_traffic)
         self.limit = max(0, limit_bytes)
         self.overhead = overhead
         self.used = 0
@@ -64,7 +67,9 @@ class TrafficMeter:
                 self._next_step += 1
 
     async def load(self, db: asyncpg.Pool) -> None:
-        stored = await db.fetchval("SELECT bytes FROM proxy_traffic WHERE id = 1")
+        stored = await db.fetchval(
+            "SELECT bytes FROM proxy_traffic WHERE platform = $1", self.platform
+        )
         self.used = self._saved = int(stored or 0)
         if self.limit:
             self._next_step = min(11, int(self.used * 10 // self.limit) + 1)
@@ -81,10 +86,11 @@ class TrafficMeter:
             return
         await db.execute(
             """
-            INSERT INTO proxy_traffic (id, bytes) VALUES (1, $1)
-            ON CONFLICT (id) DO UPDATE
+            INSERT INTO proxy_traffic (platform, bytes) VALUES ($2, $1)
+            ON CONFLICT (platform) DO UPDATE
                 SET bytes = proxy_traffic.bytes + EXCLUDED.bytes, updated_at = now()
             """,
             delta,
+            self.platform,
         )
         self._saved += delta

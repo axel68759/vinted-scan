@@ -60,7 +60,7 @@ class Metrics:
     def pending(self) -> int:
         return len(self._data)
 
-    async def flush(self, pool: asyncpg.Pool) -> int:
+    async def flush(self, pool: asyncpg.Pool, platform: str = "vinted") -> int:
         if not self._data:
             return 0
         data, self._data = self._data, defaultdict(Counters)
@@ -70,14 +70,15 @@ class Metrics:
         try:
             await pool.execute(
                 f"""
-                INSERT INTO metrics_minute (minute, proxy, {cols})
-                SELECT * FROM unnest($1::timestamptz[], $2::text[],
+                INSERT INTO metrics_minute (minute, proxy, {cols}, platform)
+                SELECT *, ${len(_COLS) + 3}::text FROM unnest($1::timestamptz[], $2::text[],
                     {", ".join(f"${i + 3}::bigint[]" for i in range(len(_COLS)))})
-                ON CONFLICT (minute, proxy) DO UPDATE SET {updates}
+                ON CONFLICT (minute, platform, proxy) DO UPDATE SET {updates}
                 """,  # noqa: S608  (noms de colonnes constants, valeurs paramétrées)
                 [k[0] for k in keys],
                 [k[1] for k in keys],
                 *[[getattr(data[k], c) for k in keys] for c in _COLS],
+                platform,
             )
         except (asyncpg.PostgresError, OSError):
             # Échec d'écriture : on remet les compteurs pour la prochaine tentative. (Une

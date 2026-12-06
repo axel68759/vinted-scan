@@ -39,8 +39,8 @@ async def seeded(clean: asyncpg.Pool) -> asyncpg.Pool:
         " VALUES ('p01-aaaa', true, 0.9, 1.5)"
     )
     await clean.execute(
-        "INSERT INTO scraper_heartbeat (id, started_at, last_beat_at, version, status)"
-        " VALUES (1, now(), now(), '0.1.0', '{\"state\": \"running\"}')"
+        "INSERT INTO scraper_heartbeat (platform, started_at, last_beat_at, version, status)"
+        " VALUES ('vinted', now(), now(), '0.1.0', '{\"state\": \"running\"}')"
     )
     await clean.execute(
         "INSERT INTO scrape_cursors (key, kind, catalog_id, last_run_at, items_seen)"
@@ -92,8 +92,57 @@ def test_rest_endpoints_shapes(client: TestClient) -> None:
     assert client.get("/api/items", params={"sort": "nope"}).status_code == 422
     assert len(client.get("/api/catalogs").json()) == 3
     # Une catégorie parente couvre ses sous-catégories (comme /api/market).
+    vinted_cat = {"catalog_id": 1, "platform": "vinted"}
+    assert client.get("/api/items", params=vinted_cat).json()["total"] == 37
+    assert [d["id"] for d in client.get("/api/deals", params=vinted_cat).json()] == [1]
+    # Sans plateforme, une catégorie qui n'existe que dans une plateforme y est cherchée (le
+    # dashboard d'avant le chantier n'envoie que catalog_id)…
     assert client.get("/api/items", params={"catalog_id": 1}).json()["total"] == 37
-    assert [d["id"] for d in client.get("/api/deals", params={"catalog_id": 1}).json()] == [1]
+
+
+def test_ambiguous_catalog_needs_platform(client: TestClient, db_dsn: str) -> None:
+    """Un id de catégorie présent dans deux plateformes : sans `platform`, 422."""
+
+    async def add() -> None:
+        conn = await asyncpg.connect(db_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO catalogs (platform, id, title, depth, is_leaf, path)"
+                " VALUES ('leboncoin', 1, 'Autre', 0, true, 'Autre')"
+            )
+        finally:
+            await conn.close()
+
+    asyncio.run(add())
+    for path in ("/api/items", "/api/deals", "/api/market"):
+        assert client.get(path, params={"catalog_id": 1}).status_code == 422
+    vinted_cat = {"catalog_id": 1, "platform": "vinted"}
+    assert client.get("/api/items", params=vinted_cat).json()["total"] == 37
+    lbc_cat = {"catalog_id": 1, "platform": "leboncoin"}
+    assert client.get("/api/items", params=lbc_cat).json()["total"] == 0
+
+
+def test_overview_scraper_is_vinted_first_even_with_a_stale_leboncoin(
+    client: TestClient, db_dsn: str
+) -> None:
+    """Revue #22 : sans filtre, `scraper` ne dépend pas de l'ordre alphabétique."""
+
+    async def add() -> None:
+        conn = await asyncpg.connect(db_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO scraper_heartbeat (platform, started_at, last_beat_at, version)"
+                " VALUES ('leboncoin', now() - interval '1 day', now() - interval '1 day', '0.1')"
+            )
+        finally:
+            await conn.close()
+
+    asyncio.run(add())
+    o = client.get("/api/overview").json()
+    assert o["scraper"]["platform"] == "vinted" and o["scraper"]["healthy"] is True
+    assert [x["platform"] for x in o["scrapers"]] == ["vinted", "leboncoin"]
+    lbc = client.get("/api/overview", params={"platform": "leboncoin"}).json()
+    assert lbc["scraper"]["healthy"] is False and lbc["items"]["total"] == 0
 
 
 def test_recent_sort_pages_without_duplicates(client: TestClient) -> None:
@@ -269,8 +318,9 @@ async def test_catalog_filter_can_use_an_index(seeded: asyncpg.Pool) -> None:
         plan = "\n".join(
             r[0]
             for r in await conn.fetch(
-                f"EXPLAIN SELECT id FROM items i WHERE {subtree_filter('$1')}",
+                f"EXPLAIN SELECT id FROM items i WHERE {subtree_filter('$1', '$2')}",
                 1,
+                "vinted",
             )
         )
         await conn.execute("RESET enable_seqscan")

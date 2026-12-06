@@ -70,7 +70,7 @@ async def test_engine_stops_at_budget_and_stays_stopped_after_restart(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        stored = await clean.fetchval("SELECT bytes FROM proxy_traffic WHERE id = 1")
+        stored = await clean.fetchval("SELECT bytes FROM proxy_traffic WHERE platform = 'vinted'")
         assert stored == engine.meter.used
 
         # Redémarrage (plantage, mise à jour) : le compteur est relu, rien ne repart.
