@@ -1,7 +1,10 @@
 import { api, type ProxyHealth } from "../api";
 import { useApi } from "../hooks/useApi";
 import { useNow } from "../hooks/useNow";
-import { Card, Kpi, LoadState, Meter, PageHeader, Status, type Tone } from "../components/ui";
+import { Card, Empty, Kpi, LoadState, Meter, PageHeader, Status, type Tone } from "../components/ui";
+import { PlatformBadge } from "../components/Platform";
+import { usePlatform } from "../platform/PlatformContext";
+import { platformLabel } from "../platform/platforms";
 import { formatDecimal, formatDuration, formatInt, formatPct, formatRelative } from "../lib/format";
 
 function scoreTone(score: number): Tone {
@@ -24,7 +27,8 @@ function Cooldown({ until, now }: { until: string | null; now: number }) {
 }
 
 export default function ProxiesPage() {
-  const res = useApi(() => api.proxies(), "proxies", 5_000);
+  const [platform] = usePlatform();
+  const res = useApi(() => api.proxies(platform), `proxies-${platform ?? ""}`, 5_000);
   const now = useNow(1000);
   const list = res.data;
   return (
@@ -40,11 +44,15 @@ export default function ProxiesPage() {
             <Kpi label="Requêtes sur 1 h" value={formatInt(list.reduce((s, p) => s + p.requests_1h, 0))} />
             <Kpi label="Succès moyen sur 1 h" value={formatPct(weightedSuccess(list))} />
           </div>
-          <Card className="card-flush" title="Santé par proxy" subtitle="Triés du moins bon au meilleur score">
+          <Card className="card-flush" title="Santé par proxy" subtitle={platform ? "Triés du moins bon au meilleur score" : "Triés du moins bon au meilleur score ; chaque plateforme a ses propres sorties"}>
+            {list.length === 0 ? (
+              <Empty>{platform ? `Aucun proxy ${platformLabel(platform)} en service pour le moment.` : "Aucun proxy en service pour le moment."}</Empty>
+            ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
+                    {!platform && <th scope="col">Plateforme</th>}
                     <th scope="col">Proxy</th>
                     <th scope="col">État</th>
                     <th scope="col">Score</th>
@@ -61,7 +69,12 @@ export default function ProxiesPage() {
                   {[...list]
                     .sort((a, b) => a.score - b.score)
                     .map((p) => (
-                      <tr key={p.proxy}>
+                      <tr key={`${p.platform}-${p.proxy}`}>
+                        {!platform && (
+                          <td>
+                            <PlatformBadge platform={p.platform} />
+                          </td>
+                        )}
                         <td className="mono">{p.proxy}</td>
                         <td>
                           <Status tone={p.healthy ? "good" : "crit"}>{p.healthy ? "Sain" : "Écarté"}</Status>
@@ -89,6 +102,7 @@ export default function ProxiesPage() {
                 </tbody>
               </table>
             </div>
+            )}
           </Card>
         </div>
       )}

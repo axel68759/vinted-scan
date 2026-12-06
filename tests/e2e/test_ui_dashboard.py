@@ -135,3 +135,64 @@ def test_6_live_line_appears_in_browser_under_5s(browser: Browser) -> None:
     assert elapsed < 5
     assert errors == []
     page.close()
+
+
+PLATFORM_VIEWS = [
+    ("tous", None, "Tous"),
+    ("vinted", "vinted", "Vinted"),
+    ("leboncoin", "leboncoin", "Leboncoin"),
+]
+OTHER = {"vinted": "Leboncoin", "leboncoin": "Vinted"}
+
+
+def test_7_pages_par_plateforme_sans_erreur_console(browser: Browser) -> None:
+    """Critère 7 (chantier leboncoin) : chaque page en Tous / Vinted / Leboncoin, sans erreur
+    console. Une vue sans données (leboncoin tant que la pile ne le scrape pas) doit s'afficher
+    proprement : un état vide lisible, jamais une erreur ni une ligne de l'autre plateforme."""
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+    page = open_page(browser, errors)
+    for view, platform, label in PLATFORM_VIEWS:
+        for name, path, title in PAGES:
+            before = len(errors)
+            query = "?mock=0" + (f"&p={platform}" if platform else "")
+            page.goto(f"{BASE}{path}{query}", wait_until="domcontentloaded")
+            page.get_by_role("heading", level=1, name=title).wait_for(timeout=10_000)
+            page.wait_for_function(NOT_LOADING, timeout=15_000)
+            where = f"{view}/{name}"
+            alert = page.locator(".load-state[role=alert]")
+            assert alert.count() == 0, f"{where} : {alert.first.inner_text()}"
+            # Le sélecteur global montre la vue courante.
+            selector = page.get_by_role("group", name="Plateforme")
+            pressed = selector.get_by_role("button", name=label, exact=True)
+            assert pressed.get_attribute("aria-pressed") == "true", where
+            if platform:
+                other = page.locator(".platform-badge", has_text=OTHER[platform])
+                assert other.count() == 0, f"{where} : ligne {OTHER[platform]} en vue {label}"
+                # Filtre catégorie actif dès qu'une plateforme est choisie.
+                if name in ("annonces", "affaires", "marche"):
+                    assert page.get_by_role("combobox", name="Catégorie").is_enabled(), where
+            elif name in ("annonces", "affaires", "marche"):
+                assert page.get_by_role("combobox", name="Catégorie").is_disabled(), where
+            if name == "annonces":
+                rows = page.locator(".table-items tbody tr").count()
+                assert rows > 0 or page.locator(".empty").is_visible(), (
+                    f"{where} : ni ligne ni état vide"
+                )
+            if name == "affaires":
+                cards = page.locator(".deal").count()
+                assert cards > 0 or page.locator(".empty").is_visible(), (
+                    f"{where} : ni carte ni état vide"
+                )
+            page.wait_for_timeout(300)  # laisse arriver les erreurs console asynchrones
+            page.screenshot(path=str(SHOTS / f"plateforme-{view}-{name}.png"))
+            assert errors[before:] == [], f"{where} : {errors[before:]}"
+    # Le choix survit à la navigation par la barre latérale.
+    page.goto(f"{BASE}/?mock=0&p=leboncoin")
+    page.wait_for_function(NOT_LOADING, timeout=15_000)
+    page.get_by_role("link", name="Annonces").click()
+    page.get_by_role("heading", level=1, name="Annonces").wait_for(timeout=10_000)
+    assert "p=leboncoin" in page.url
+    page.wait_for_timeout(300)
+    assert errors == [], errors
+    page.close()

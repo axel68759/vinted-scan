@@ -6,6 +6,8 @@ import { useTheme } from "../theme/ThemeContext";
 import { THEMES, THEME_IDS, type ThemeId } from "../theme/themes";
 import { isMock } from "../api";
 import { LoadState } from "./ui";
+import { PlatformRail } from "./Platform";
+import { PLATFORM_PARAM, usePlatform, usePlatformUi } from "../platform/PlatformContext";
 
 const NAV = [
   { to: "/", label: "Vue d'ensemble", Icon: LayoutDashboard, end: true },
@@ -49,6 +51,10 @@ function ThemeSwitcher() {
 export function Layout() {
   const location = useLocation();
   const mock = isMock();
+  const ui = usePlatformUi();
+  const [platform] = usePlatform();
+  // Les liens reportent la plateforme choisie : le choix survit à la navigation.
+  const search = platform ? `?${PLATFORM_PARAM}=${platform}` : "";
   return (
     <div className="app">
       <a className="skip-link" href="#contenu">
@@ -59,18 +65,19 @@ export function Layout() {
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M4 6l5 12 3-7 3 7 5-12" />
           </svg>
-          <span className="brand-name">vinted-scan</span>
+          <span className="brand-name">vscan</span>
         </div>
         <ul className="nav">
           {NAV.map(({ to, label, Icon, ...rest }) => (
             <li key={to}>
-              <NavLink to={to} end={"end" in rest} className="nav-link" title={label} aria-label={label}>
+              <NavLink to={{ pathname: to, search }} end={"end" in rest} className="nav-link" title={label} aria-label={label}>
                 <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
                 <span className="nav-label">{label}</span>
               </NavLink>
             </li>
           ))}
         </ul>
+        {ui === "b" && <PlatformRail />}
         <div className="sidebar-foot">
           {mock && (
             <span className="mock-badge" title="Mode mock : données factices générées dans le navigateur">

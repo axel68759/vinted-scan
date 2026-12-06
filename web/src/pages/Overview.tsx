@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Activity, Network, PackagePlus, Tags, TriangleAlert } from "lucide-react";
-import { api, type MetricBucket, type MetricsWindow, type Overview } from "../api";
+import { api, type MetricBucket, type MetricsWindow, type Overview, type Platform, type ScraperState } from "../api";
+import { usePlatform } from "../platform/PlatformContext";
+import { PLATFORM_IDS } from "../platform/platforms";
+import { PlatformBadge } from "../components/Platform";
 import { useApi } from "../hooks/useApi";
 import { useNow } from "../hooks/useNow";
 import { Card, Kpi, LoadState, PageHeader, Status, type Tone } from "../components/ui";
@@ -26,26 +29,27 @@ function errorTone(rate: number): Tone {
 export function OverviewPage() {
   const [win, setWin] = useState<MetricsWindow>("24h");
   const bucket = WINDOWS.find((w) => w.value === win)!.bucket;
-  const ov = useApi(() => api.overview(), "overview", 10_000);
-  const metrics = useApi(() => api.metrics(win, bucket), `metrics-${win}`, 60_000);
+  const [platform] = usePlatform();
+  const ov = useApi(() => api.overview(platform), `overview-${platform ?? ""}`, 10_000);
+  const metrics = useApi(() => api.metrics(win, bucket, platform), `metrics-${win}-${platform ?? ""}`, 60_000);
 
   return (
     <>
       <PageHeader
         title="Vue d'ensemble"
-        subtitle="Santé du scraper et débit de collecte, mis à jour toutes les 10 s."
+        subtitle={platform ? "Santé du scraper et débit de collecte, mis à jour toutes les 10 s." : "Santé des scrapers et débit de collecte, toutes plateformes additionnées ; mis à jour toutes les 10 s."}
         actions={<Segmented label="Fenêtre des courbes" options={WINDOWS} value={win} onChange={setWin} />}
       />
       {!ov.data ? (
         <LoadState error={ov.error} />
       ) : (
-        <OverviewBody ov={ov.data} metrics={metrics.data} metricsLoading={metrics.loading} win={win} bucket={bucket} />
+        <OverviewBody ov={ov.data} platform={platform} metrics={metrics.data} metricsLoading={metrics.loading} win={win} bucket={bucket} />
       )}
     </>
   );
 }
 
-function OverviewBody({ ov, metrics, metricsLoading, win, bucket }: { ov: Overview; metrics?: MetricBucket[]; metricsLoading: boolean; win: MetricsWindow; bucket: number }) {
+function OverviewBody({ ov, platform, metrics, metricsLoading, win, bucket }: { ov: Overview; platform: Platform | undefined; metrics?: MetricBucket[]; metricsLoading: boolean; win: MetricsWindow; bucket: number }) {
   const errRate = ov.requests.error_rate_1h;
   const proxiesTone: Tone = ov.proxies.healthy === ov.proxies.total ? "good" : ov.proxies.healthy >= ov.proxies.total / 2 ? "warn" : "crit";
   return (
@@ -85,7 +89,7 @@ function OverviewBody({ ov, metrics, metricsLoading, win, bucket }: { ov: Overvi
       </div>
 
       <div className="grid-3">
-        <ScraperCard ov={ov} />
+        <ScrapersCard ov={ov} platform={platform} />
         <Card title="Couverture" subtitle="Catégories feuilles suivies">
           <dl className="facts">
             <div>
@@ -125,29 +129,41 @@ function OverviewBody({ ov, metrics, metricsLoading, win, bucket }: { ov: Overvi
   );
 }
 
-function ScraperCard({ ov }: { ov: Overview }) {
+/** Un bloc d'état par scraper (un processus par plateforme) ; une plateforme sans battement
+ * apparaît « jamais démarrée » plutôt que de disparaître. */
+function ScrapersCard({ ov, platform }: { ov: Overview; platform: Platform | undefined }) {
   const now = useNow(1000);
-  const beatAge = (now - Date.parse(ov.scraper.last_beat_at)) / 1000;
-  const alive = ov.scraper.healthy && beatAge < 60;
+  const scope = platform ? [platform] : PLATFORM_IDS;
+  const byPlatform = new Map((ov.scrapers ?? []).map((s) => [s.platform, s]));
   return (
-    <Card title="Scraper" subtitle={`Version ${ov.scraper.version}`}>
-      <dl className="facts">
-        <div>
-          <dt>État</dt>
-          <dd>
-            <Status tone={alive ? "good" : "crit"}>{alive ? "Vivant" : "Silencieux"}</Status>
-          </dd>
-        </div>
-        <div>
-          <dt>Dernier battement</dt>
-          <dd>{formatRelative(ov.scraper.last_beat_at, now)}</dd>
-        </div>
-        <div>
-          <dt>En marche depuis</dt>
-          <dd title={formatDateTime(ov.scraper.started_at)}>{formatDuration((now - Date.parse(ov.scraper.started_at)) / 1000)}</dd>
-        </div>
-      </dl>
+    <Card title={scope.length > 1 ? "Scrapers" : "Scraper"} subtitle="Un processus par plateforme">
+      <ul className="scrapers">
+        {scope.map((p) => (
+          <ScraperRow key={p} platform={p} s={byPlatform.get(p)} now={now} />
+        ))}
+      </ul>
     </Card>
+  );
+}
+
+function ScraperRow({ platform, s, now }: { platform: Platform; s: ScraperState | undefined; now: number }) {
+  const started = s?.started_at && s.state !== "never_started";
+  const beatAge = s?.last_beat_at ? (now - Date.parse(s.last_beat_at)) / 1000 : Infinity;
+  const alive = !!s?.healthy && beatAge < 60;
+  return (
+    <li className="scraper-row">
+      <div className="scraper-head">
+        <PlatformBadge platform={platform} />
+        {!started ? <Status tone="muted">Jamais démarré</Status> : <Status tone={alive ? "good" : "crit"}>{alive ? "Vivant" : "Silencieux"}</Status>}
+      </div>
+      {started && s?.last_beat_at && s.started_at && (
+        <p className="scraper-meta">
+          <span>Battement {formatRelative(s.last_beat_at, now)}</span>
+          <span title={formatDateTime(s.started_at)}>en marche depuis {formatDuration((now - Date.parse(s.started_at)) / 1000)}</span>
+          {s.version && <span>v{s.version}</span>}
+        </p>
+      )}
+    </li>
   );
 }
 
