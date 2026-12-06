@@ -122,3 +122,24 @@ Les 29 premières minutes de chaque palier d'endurance sont journalisées minute
 - **Retenu** : une adresse IPv6 du VPS a tenu 6 req/s pendant 30 min. On accélère la production avec un régulateur piloté par le retard, et un arrêt sur blocages répétés (chantier `debit-adaptatif`, `docs/contrats/debit-adaptatif.md`). Limite dure **proposée** : 4 req/s (marge sous 6), à valider par Axel avant la mise en production.
 - **À vérifier en production** : ces mesures portent sur l'IPv6, alors que la production sort en IPv4. Le régulateur n'empêche pas les blocages, il les borne : au premier, il ralentit et retire le rattrapage du retard ; au second, il arrête le scraper.
 - **Coût** : environ 1 Go de trafic sur le VPS (inclus dans ses 20 To), aucune dépense.
+
+## 2026-12-06 — Sonde leboncoin depuis le VPS (chantier `leboncoin`, étape 0)
+
+**Question.** Le VPS passe-t-il la protection Datadome de leboncoin avec le même client que pour Vinted (`curl_cffi`, empreinte Chrome) ? Quelle forme ont les réponses de `POST api.leboncoin.fr/finder/search` ?
+
+**Protocole.** `scripts/probe_leboncoin.py` : accueil `www.leboncoin.fr`, puis 4 recherches prévues (Vêtements p0 et p1, Informatique dans une tranche de prix, offset haut pour trouver le plafond), clé publique `api_key` du site. Garde-fous : au plus 12 requêtes, 6 s d'écart, arrêt à la première réponse qui n'est pas un 200. Leboncoin n'a pas d'IPv6 : la sonde sort par **l'IPv4 du VPS, la même que le scraper Vinted de production**, d'où ce plafond serré.
+
+**Résultats.**
+| Requête | Statut | Taille | Challenge Datadome |
+|---|---|---|---|
+| `GET /` (accueil) | 200 | 527 Ko | non |
+| `POST /finder/search` (Vêtements, offset 0) | **403** | 442 o | **oui** (`geo.captcha-delivery.com`) |
+
+Arrêt après 2 requêtes. L'accueil ne contient aucune annonce dans son `__NEXT_DATA__`, mais il liste 92 catégories (`/c/<slug>`).
+
+**Décisions.**
+- **Constat** : l'API de recherche demande un cookie Datadome obtenu en exécutant le JavaScript du challenge. Une empreinte TLS ne suffit pas, alors qu'elle suffit sur Vinted.
+- **Pas de nouvelle tentative cette nuit** : chaque challenge supplémentaire dégrade la réputation de l'IPv4 du VPS, que le scraper Vinted utilise pendant l'observation du débit adaptatif.
+- **Retenu pour le chantier** : on construit tout le reste (abstraction source, schéma, faux leboncoin, dashboard). Le parseur suit la forme publique connue de `finder/search` ; il est marqué « non validé sur réel » (critère 6 du contrat, voir `IMPOSSIBLE.md`).
+- **Pistes pour Axel, à mesurer avant de choisir** : (a) les pages SSR `/recherche?category=…`, qui renvoient peut-être les annonces dans `__NEXT_DATA__` (l'accueil SSR passe) ; (b) les proxies maison, résidentiels ; (c) un navigateur sans tête (Playwright) qui résout le challenge puis réutilise le cookie, au prix d'un coût CPU et mémoire bien plus élevé.
+- **Coût** : 2 requêtes, environ 530 Ko.
