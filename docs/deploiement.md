@@ -88,6 +88,28 @@ git pull && docker compose up -d --build
 
 Le scraper applique les migrations SQL à son démarrage, sous un verrou consultatif (deux scrapers lancés en même temps ne les appliquent pas deux fois). L'API n'en applique pas ; sur une base neuve, ses pages de données répondent en erreur tant que le scraper n'a pas démarré.
 
+### Migration 006 (chantier leboncoin)
+
+Elle ajoute la colonne `platform` aux clés primaires et reconstruit celles de `items` et `item_price_history`. Mesure : 5 s pour 1 M d'annonces synthétiques (`scripts/mesure_migration_006.py`). Sur la production (1,3 M d'annonces, 679 Mo au 2026-12-06), il faut prévoir **environ 7 à 15 s de verrou exclusif** au premier démarrage du nouveau scraper ; l'API attend pendant ce temps. Faire une sauvegarde avant (voir plus bas).
+
+## Leboncoin (désactivé par défaut)
+
+Un second processus scraper, `scraper-lbc`, scrape leboncoin (catégories mode et objets) dans la même base. Ses curseurs, proxies, budget, régulateur et heartbeat sont séparés de ceux de Vinted : un blocage leboncoin n'arrête pas Vinted, et inversement.
+
+```sh
+# .env :
+#   VSCAN_LBC_PROXY_URLS=http://user:pass@hote:port,...   (proxies résidentiels : Datadome
+#                                                          refuse l'IP du VPS, voir docs/leboncoin-api.md)
+#   VSCAN_LBC_PROXY_BUDGET_BYTES=1000000000               (optionnel)
+docker compose --profile leboncoin up -d scraper-lbc
+docker compose logs -f scraper-lbc
+```
+
+- **État** : le dashboard a un sélecteur Tous / Vinted / Leboncoin ; `curl -s 127.0.0.1:8000/api/platforms` donne le heartbeat de chaque scraper.
+- **Arrêt sur blocage** : comme pour Vinted, mais sur sa propre ligne : `UPDATE rate_control SET level = 0 WHERE platform = 'leboncoin'`, puis `docker compose --profile leboncoin restart scraper-lbc`.
+- **⚠️ Non validé sur le réel** : la forme de l'API leboncoin vient de sources publiques ; la sonde depuis le VPS a été bloquée par Datadome (2026-12-06). Au premier lancement réel, surveiller `request.failed` avec `outcome=parse_error` dans les logs.
+- **Ne pas lancer sans proxies** depuis l'IPv4 du VPS : Datadome partage la réputation des IP entre ses clients, un blocage leboncoin peut gêner le scraper Vinted.
+
 ## Sauvegarde
 
 ```sh
