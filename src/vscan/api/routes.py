@@ -293,6 +293,7 @@ async def events_stream(
     request: Request,
     last_id: int | None = None,
     last_event_id: Annotated[str | None, Header()] = None,
+    platform: PlatformQ = None,
 ) -> StreamingResponse:
     broadcaster: Broadcaster = request.app.state.broadcaster
     db = _db(request)
@@ -303,12 +304,13 @@ async def events_stream(
         last_id = int(last_event_id[:19])
 
     async def catch_up(after: int) -> AsyncIterator[tuple[int, str]]:
-        """Tout ce qui suit `after` en base, par pages de 500, jusqu'au bout."""
+        """Tout ce qui suit `after` en base (de la plateforme demandée), par pages de 500."""
         while True:
             rows = await db.fetch(
                 "SELECT id, ts, level, component, event, data, platform FROM scrape_events"
-                " WHERE id > $1 ORDER BY id LIMIT 500",
+                " WHERE id > $1 AND ($2::text IS NULL OR platform = $2) ORDER BY id LIMIT 500",
                 after,
+                platform,
             )
             for r in rows:
                 after = r["id"]
@@ -341,11 +343,23 @@ async def events_stream(
                     yield sse("ping", "{}", sent)
                     continue
                 try:
-                    ev_id = int(json.loads(payload).get("id", 0))
+                    note = json.loads(payload)
+                    ev_id = int(note.get("id", 0))
                 except (ValueError, AttributeError):
                     continue
                 if ev_id <= sent:
                     continue  # déjà envoyé par le rattrapage
+                if platform is not None and note.get("platform") != platform:
+                    # Autre plateforme : rien à envoyer, mais l'id compte comme vu (sinon chaque
+                    # ligne de l'autre plateforme passerait pour un trou à relire en base).
+                    if ev_id > sent + 1:
+                        async for gap_id, data in catch_up(sent):
+                            if gap_id >= ev_id:
+                                break
+                            sent = gap_id
+                            yield sse("log", data, gap_id)
+                    sent = ev_id
+                    continue
                 if ev_id > sent + 1:
                     # Trou dans les ids : on relit la base (un trou peut aussi venir d'un
                     # rollback, la requête ne rend alors rien de plus).

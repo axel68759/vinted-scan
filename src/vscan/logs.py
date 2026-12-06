@@ -182,7 +182,7 @@ async def write_events(
                 default=str,
             )
             if len(payload.encode()) > _NOTIFY_MAX:
-                payload = json.dumps({"id": r["id"], "truncated": True})
+                payload = json.dumps({"id": r["id"], "platform": r["platform"], "truncated": True})
             await conn.execute("SELECT pg_notify($1, $2)", NOTIFY_CHANNEL, payload)
 
 

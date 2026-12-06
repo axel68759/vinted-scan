@@ -6,6 +6,7 @@ import type { EventsQuery, LogEvent } from "../api/types";
 const calls = vi.hoisted(() => ({
   events: [] as EventsQuery[],
   push: null as ((e: LogEvent) => void) | null,
+  stream: [] as { lastId?: number; platform?: string }[],
 }));
 
 vi.mock("../api", () => ({
@@ -14,8 +15,9 @@ vi.mock("../api", () => ({
       calls.events.push(q);
       return Promise.resolve([]);
     },
-    stream: (on: (e: LogEvent) => void) => {
+    stream: (on: (e: LogEvent) => void, _s: unknown, lastId?: number, platform?: string) => {
       calls.push = on;
+      calls.stream.push({ lastId, platform });
       return () => {};
     },
   },
@@ -36,6 +38,7 @@ const ev = (id: number, platform: "vinted" | "leboncoin"): LogEvent => ({
 beforeEach(() => {
   calls.events = [];
   calls.push = null;
+  calls.stream = [];
   vi.useFakeTimers();
 });
 afterEach(() => vi.useRealTimers());
@@ -68,4 +71,10 @@ test("vue Tous : toutes les lignes, avec leur badge plateforme", async () => {
   const row = screen.getByText("evt.leboncoin.2").closest(".log-row")!;
   expect(row.querySelector(".platform-badge")).toHaveTextContent("Leboncoin");
   expect(screen.getByText("evt.vinted.1")).toBeInTheDocument();
+});
+
+test("vue filtrée à l'historique vide : le flux part du direct, filtré par le serveur", async () => {
+  await mount("/live?p=leboncoin");
+  // Pas d'id 0 : il ferait rejouer toute la table scrape_events (revue n° 1 de #24).
+  expect(calls.stream).toEqual([{ lastId: undefined, platform: "leboncoin" }]);
 });

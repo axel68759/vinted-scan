@@ -10,7 +10,7 @@ Les données viennent de plusieurs plateformes : `vinted` et `leboncoin` (dans c
 - **Catégories** : un `catalog_id` n'est unique que dans sa plateforme. Avec `platform`, il est cherché dans cette plateforme. Sans `platform`, l'API prend la plateforme qui a cette catégorie ; si l'id existe dans plusieurs plateformes, elle répond **422** (« catalog_id ambigu entre plateformes : préciser platform ») ; un id inconnu ne rend aucun résultat. Le dashboard envoie toujours `platform` avec `catalog_id`, et désactive le filtre catégorie en vue Tous.
 - **Prix** : aucun groupe de prix (médianes du marché, bonnes affaires) ne mélange deux plateformes ; en vue Tous, les classements de catégories ont une ligne par couple (plateforme, catégorie).
 - **Lignes** : les annonces, affaires, catégories, lignes de couverture, proxies et événements portent un champ `platform`.
-- **Flux SSE** (`/api/events/stream`) : non filtré ; chaque événement porte `platform`, le client filtre.
+- **Flux SSE** (`/api/events/stream?platform=`) : filtré par le serveur, rattrapage compris ; chaque événement porte `platform`.
 
 ### `GET /api/platforms`
 
@@ -78,7 +78,7 @@ Les événements récents, du plus récent au plus ancien. `level` est le niveau
 
 ### `GET /api/events/stream` (Server-Sent Events)
 
-Chaque nouvel événement arrive en `event: log`, avec `id:` = son id et `data:` = le même objet que ci-dessus (avec `platform`). Le flux n'accepte pas `?platform=` : toutes les plateformes y passent.
+Chaque nouvel événement arrive en `event: log`, avec `id:` = son id et `data:` = le même objet que ci-dessus (avec `platform`). Avec `?platform=`, seuls les événements de cette plateforme passent (rattrapage compris) ; les ids des autres plateformes sont sautés, donc les `id:` reçus ne se suivent pas.
 
 Un `event: ping` est envoyé à l'ouverture, puis après 15 s sans événement. Il porte lui aussi un `id:` : celui du dernier événement envoyé.
 
@@ -88,7 +88,7 @@ Reprise :
 - sans aucun des deux, le flux part de maintenant ;
 - le serveur relit la base s'il voit un trou dans les ids, et à chaque ping : un NOTIFY perdu ne fait donc pas perdre de ligne.
 
-Usage conseillé côté navigateur : charger l'historique (`GET /api/events`), puis ouvrir `EventSource('/api/events/stream?last_id=<plus grand id reçu>')`.
+Usage conseillé côté navigateur : charger l'historique (`GET /api/events`), puis ouvrir `EventSource('/api/events/stream?last_id=<plus grand id reçu>&platform=<vue>')`. Historique vide : ne pas passer `last_id` (sinon `last_id=0` rejoue toute la table).
 
 ### `GET /api/proxies?platform=`
 

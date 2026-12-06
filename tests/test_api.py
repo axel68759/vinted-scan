@@ -325,3 +325,54 @@ async def test_catalog_filter_can_use_an_index(seeded: asyncpg.Pool) -> None:
         )
         await conn.execute("RESET enable_seqscan")
     assert "Seq Scan on items" not in plan, plan
+
+
+async def test_sse_platform_filter_skips_other_platforms(seeded: asyncpg.Pool, db_dsn: str) -> None:
+    """`?platform=` : le rattrapage et le direct ne rendent que la plateforme demandée (revue
+    n° 1 de #24 : une vue leboncoin vide ne doit pas rejouer tout l'historique Vinted)."""
+    s = Settings(database_url=SecretStr(db_dsn), web_dist="/nonexistent")
+    port = free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(s), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:  # noqa: ASYNC110  (serveur dans un autre thread)
+        await asyncio.sleep(0.05)
+
+    def ev(name: str) -> dict[str, object]:
+        return {"ts": datetime.now(UTC), "level": "info", "component": "client", "event": name}
+
+    try:
+        start = await seeded.fetchval("SELECT coalesce(max(id), 0) FROM scrape_events")
+        await write_events(seeded, [{**ev(f"v{i}"), "data": {}} for i in range(600)], "vinted")
+        await write_events(seeded, [{**ev("l.old"), "data": {}}], "leboncoin")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as c:
+            got: list[tuple[int, str, str]] = []
+
+            async def read() -> None:
+                params = {"last_id": start, "platform": "leboncoin"}
+                async with c.stream("GET", "/api/events/stream", params=params) as r:
+                    event, last_seen = None, 0
+                    async for line in r.aiter_lines():
+                        if line.startswith("id: "):
+                            last_seen = int(line[4:])
+                        elif line.startswith("event: "):
+                            event = line[7:]
+                        elif line.startswith("data: ") and event == "log":
+                            e = json.loads(line[6:])
+                            got.append((last_seen, e["platform"], e["event"]))
+                            if e["event"] == "l.live":
+                                return
+
+            reader = asyncio.create_task(read())
+            await asyncio.sleep(0.5)
+            # En direct : des lignes Vinted (ignorées) puis une leboncoin.
+            await write_events(seeded, [{**ev("v.live"), "data": {}}], "vinted")
+            await write_events(seeded, [{**ev("l.live"), "data": {}}], "leboncoin")
+            await asyncio.wait_for(reader, 5)
+        assert [(p, n) for _, p, n in got] == [("leboncoin", "l.old"), ("leboncoin", "l.live")]
+        assert got[0][0] < got[1][0]
+    finally:
+        server.should_exit = True
+        thread.join(5)

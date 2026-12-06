@@ -52,6 +52,12 @@ describe("flux live : reprise sans trou", () => {
     off();
   });
 
+  it("demande au serveur de filtrer la plateforme, reconnexion comprise", () => {
+    const off = httpApi.stream(() => {}, undefined, 42, "leboncoin");
+    expect(FakeEventSource.all[0].url).toBe("/api/events/stream?last_id=42&platform=leboncoin");
+    off();
+  });
+
   it("rouvre un flux fermé pour de bon, après le dernier id reçu, avec backoff", () => {
     const got: number[] = [];
     const statuses: string[] = [];

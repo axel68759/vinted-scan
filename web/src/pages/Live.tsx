@@ -86,6 +86,7 @@ function LiveView({ platform }: { platform: Platform | undefined }) {
         },
         (s) => alive && setStatus(s),
         lastId,
+        platform,
       );
     };
     let historyRetry: ReturnType<typeof setTimeout> | null = null;
@@ -96,7 +97,8 @@ function LiveView({ platform }: { platform: Platform | undefined }) {
         (events) => {
           if (!alive) return;
           dispatch({ type: "seed", events });
-          if (!off) startStream(events.reduce((m, e) => Math.max(m, e.id), 0));
+          // Historique vide : le flux part du direct (un id 0 ferait rejouer toute la table).
+          if (!off) startStream(events.length ? Math.max(...events.map((e) => e.id)) : undefined);
         },
         () => {
           if (!alive) return;

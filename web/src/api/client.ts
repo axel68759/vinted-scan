@@ -39,7 +39,7 @@ export const httpApi: Api = {
   deals: (q = {}) => getJson("deals", { ...q }),
   items: (q = {}) => getJson("items", { ...q }),
   catalogs: (platform) => getJson("catalogs", { platform }),
-  stream(onEvent, onStatus, lastId) {
+  stream(onEvent, onStatus, lastId, platform) {
     const setStatus = (s: StreamStatus) => onStatus?.(s);
     let seen = lastId ?? null;
     let es: EventSource | null = null;
@@ -50,7 +50,7 @@ export const httpApi: Api = {
     const open = () => {
       setStatus("connecting");
       // Reprise après le dernier id vu (historique, puis flux) : rien ne se perd entre les deux.
-      es = new EventSource(buildUrl("events/stream", { last_id: seen }));
+      es = new EventSource(buildUrl("events/stream", { last_id: seen, platform }));
       es.addEventListener("open", () => {
         delay = 1000;
         setStatus("open");

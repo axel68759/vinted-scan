@@ -225,12 +225,14 @@ export interface Api {
   /** Abonnement au flux live ; rend une fonction de désabonnement. */
   /**
    * Flux live. `lastId` : plus grand id déjà reçu (historique) ; le serveur rejoue la suite.
+   * `platform` : le serveur ne rend que cette plateforme (rattrapage compris).
    * Reconnexion automatique, qui reprend après le dernier id vu.
    */
   stream(
     onEvent: (e: LogEvent) => void,
     onStatus?: (s: StreamStatus) => void,
     lastId?: number,
+    platform?: Platform,
   ): () => void;
 }
 
