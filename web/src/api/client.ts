@@ -29,15 +29,16 @@ async function getJson<T>(path: string, params?: Params): Promise<T> {
 
 /** Client réel : fetch typé vers l'API FastAPI (même origine, pas de CORS). */
 export const httpApi: Api = {
-  overview: () => getJson("overview"),
-  metrics: (window, bucket) => getJson("metrics", { window, bucket }),
+  platforms: () => getJson("platforms"),
+  overview: (platform) => getJson("overview", { platform }),
+  metrics: (window, bucket, platform) => getJson("metrics", { window, bucket, platform }),
   events: (q = {}) => getJson("events", { ...q }),
-  proxies: () => getJson("proxies"),
+  proxies: (platform) => getJson("proxies", { platform }),
   coverage: (q = {}) => getJson("coverage", { ...q }),
   market: (q = {}) => getJson("market", { ...q }),
   deals: (q = {}) => getJson("deals", { ...q }),
   items: (q = {}) => getJson("items", { ...q }),
-  catalogs: () => getJson("catalogs"),
+  catalogs: (platform) => getJson("catalogs", { platform }),
   stream(onEvent, onStatus, lastId) {
     const setStatus = (s: StreamStatus) => onStatus?.(s);
     let seen = lastId ?? null;

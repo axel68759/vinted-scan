@@ -16,12 +16,12 @@ export function ItemPhoto({ src, alt, className = "" }: { src: string | null; al
   return <img className={`photo ${className}`} src={url} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-/** Lien sortant vers Vinted : http(s) seulement, sans fuite d'opener ni de referrer. */
-export function ExternalLink({ href, children, className = "" }: { href: string; children: ReactNode; className?: string }) {
+/** Lien sortant vers l'annonce : http(s) seulement, sans fuite d'opener ni de referrer. */
+export function ExternalLink({ href, children, className = "", label }: { href: string; children: ReactNode; className?: string; label?: string }) {
   const url = safeHttpUrl(href);
   if (!url) return <span className={className}>{children}</span>;
   return (
-    <a className={className} href={url} target="_blank" rel="noopener noreferrer">
+    <a className={className} href={url} target="_blank" rel="noopener noreferrer" aria-label={label}>
       {children}
     </a>
   );

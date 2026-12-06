@@ -2,13 +2,15 @@ import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, type Market } from "../api";
 import { useApi } from "../hooks/useApi";
-import { Card, LoadState, PageHeader } from "../components/ui";
+import { Card, Empty, LoadState, PageHeader } from "../components/ui";
 import { Segmented } from "../components/Segmented";
 import { RankedBars } from "../components/RankedBars";
 import { CatalogSelect } from "../components/CatalogSelect";
 import { ChartTooltip } from "../components/ChartTooltip";
 import { useTheme } from "../theme/ThemeContext";
 import { SERIES_ROLE } from "../theme/themes";
+import { usePlatform, usePlatformCatalog } from "../platform/PlatformContext";
+import { platformLabel } from "../platform/platforms";
 import { formatCents, formatCompact, formatDay, formatInt } from "../lib/format";
 
 const DAYS = [
@@ -25,21 +27,28 @@ export function shortPath(path: string): { label: string; parent: string } {
 
 export default function MarketPage() {
   const [days, setDays] = useState<string>("30");
-  const [catalogId, setCatalogId] = useState<number | undefined>();
-  const res = useApi(() => api.market({ catalog_id: catalogId, days: Number(days) }), `market-${catalogId ?? ""}-${days}`);
+  const [platform] = usePlatform();
+  const [catalogId, setCatalogId] = usePlatformCatalog(platform);
+  const res = useApi(() => api.market({ catalog_id: catalogId, days: Number(days), platform }), `market-${platform ?? ""}-${catalogId ?? ""}-${days}`);
   return (
     <>
-      <PageHeader title="Marché" subtitle="Volumes et prix médians des annonces vues sur la période." />
+      <PageHeader title="Marché" subtitle={platform ? "Volumes et prix médians des annonces vues sur la période." : "Volumes et prix médians des annonces vues sur la période ; les volumes additionnent les plateformes, chaque catégorie reste dans la sienne."} />
       <div className="filters">
         <Segmented label="Période" options={DAYS} value={days as (typeof DAYS)[number]["value"]} onChange={setDays} />
-        <CatalogSelect value={catalogId} onChange={setCatalogId} />
+        <CatalogSelect value={catalogId} onChange={setCatalogId} platform={platform} />
       </div>
-      {!res.data ? <LoadState error={res.error} /> : <MarketBody m={res.data} dim={res.loading} />}
+      {!res.data ? (
+        <LoadState error={res.error} />
+      ) : res.data.top_catalogs.length === 0 && res.data.top_brands.length === 0 ? (
+        <Empty>{platform ? `Aucune annonce ${platformLabel(platform)} sur la période pour le moment.` : "Aucune annonce sur la période pour le moment."}</Empty>
+      ) : (
+        <MarketBody m={res.data} dim={res.loading} showPlatform={!platform} />
+      )}
     </>
   );
 }
 
-function MarketBody({ m, dim }: { m: Market; dim: boolean }) {
+function MarketBody({ m, dim, showPlatform }: { m: Market; dim: boolean; showPlatform: boolean }) {
   const { theme } = useTheme();
   const c = theme.chart;
   const priceColor = c.series[SERIES_ROLE.prices];
@@ -58,7 +67,9 @@ function MarketBody({ m, dim }: { m: Market; dim: boolean }) {
             color={priceColor}
             rows={m.top_catalogs.map((t) => {
               const s = shortPath(t.path);
-              return { key: t.catalog_id, label: s.label, hint: t.path, n: t.n, median_cents: t.median_cents };
+              // Vue Tous : la plateforme suit le nom (« Vêtements · Leboncoin »), les ids se recoupent.
+              const label = showPlatform && t.platform ? `${s.label} · ${platformLabel(t.platform)}` : s.label;
+              return { key: `${t.platform ?? ""}-${t.catalog_id}`, label, hint: t.path, n: t.n, median_cents: t.median_cents };
             })}
           />
         </Card>

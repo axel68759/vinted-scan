@@ -2,8 +2,11 @@ import { useState } from "react";
 import { api, type CoverageCatalog } from "../api";
 import { useApi } from "../hooks/useApi";
 import { useNow } from "../hooks/useNow";
-import { Card, Kpi, LoadState, PageHeader, Status } from "../components/ui";
+import { Card, Empty, Kpi, LoadState, PageHeader, Status } from "../components/ui";
 import { Segmented } from "../components/Segmented";
+import { PlatformBadge } from "../components/Platform";
+import { usePlatform } from "../platform/PlatformContext";
+import { platformLabel } from "../platform/platforms";
 import { formatDuration, formatInt, formatPct, formatRelative } from "../lib/format";
 
 type View = "all" | "late";
@@ -15,7 +18,8 @@ export function lateness(c: CoverageCatalog, now: number): number | null {
 }
 
 export default function CoveragePage() {
-  const res = useApi(() => api.coverage({ sort: "overdue", limit: 100 }), "coverage", 15_000);
+  const [platform] = usePlatform();
+  const res = useApi(() => api.coverage({ sort: "overdue", limit: 100, platform }), `coverage-${platform ?? ""}`, 15_000);
   const now = useNow(1000);
   const [view, setView] = useState<View>("all");
   const cov = res.data;
@@ -47,10 +51,14 @@ export default function CoveragePage() {
             <Kpi label="Jamais passées" value={formatInt(cov.summary.never)} tone={cov.summary.never ? "warn" : "good"} />
           </div>
           <Card className="card-flush" title="Catégories" subtitle={`${formatInt(cov.catalogs.length)} premières, triées par retard`}>
+            {cov.catalogs.length === 0 ? (
+              <Empty>{platform ? `Aucune catégorie ${platformLabel(platform)} suivie pour le moment.` : "Aucune catégorie suivie pour le moment."}</Empty>
+            ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
+                    {!platform && <th scope="col">Plateforme</th>}
                     <th scope="col">Catégorie</th>
                     <th scope="col">État</th>
                     <th scope="col">Dernier passage</th>
@@ -68,7 +76,12 @@ export default function CoveragePage() {
                       const late = lateness(c, now);
                       const isLate = late === null || late > 0;
                       return (
-                        <tr key={c.catalog_id} data-late={isLate || undefined}>
+                        <tr key={`${c.platform}-${c.catalog_id}`} data-late={isLate || undefined}>
+                          {!platform && (
+                            <td>
+                              <PlatformBadge platform={c.platform} />
+                            </td>
+                          )}
                           <td>
                             <span className="path">{c.path}</span>
                             <span className="muted mono"> #{c.catalog_id}</span>
@@ -96,6 +109,7 @@ export default function CoveragePage() {
                 </tbody>
               </table>
             </div>
+            )}
           </Card>
         </div>
       )}

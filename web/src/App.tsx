@@ -3,6 +3,7 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { Empty, PageHeader } from "./components/ui";
 import { ThemeProvider } from "./theme/ThemeContext";
+import { PlatformUiProvider } from "./platform/PlatformContext";
 import { OverviewPage } from "./pages/Overview";
 import "./styles.css";
 
@@ -25,6 +26,7 @@ function NotFound() {
 export function App() {
   return (
     <ThemeProvider>
+      <PlatformUiProvider>
       <BrowserRouter>
         <Routes>
           <Route element={<Layout />}>
@@ -39,6 +41,7 @@ export function App() {
           </Route>
         </Routes>
       </BrowserRouter>
+      </PlatformUiProvider>
     </ThemeProvider>
   );
 }

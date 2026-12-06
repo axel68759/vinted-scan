@@ -1,13 +1,29 @@
 // Formes exactes de docs/api.md. Montants en centimes, dates ISO 8601 UTC.
 
+/** Plateformes scrapées. `undefined` dans une requête = toutes. */
+export type Platform = "vinted" | "leboncoin";
+
+export interface ScraperState {
+  /** `null` seulement pour le repli « jamais démarré » sans plateforme demandée. */
+  platform: Platform | null;
+  state: string;
+  healthy: boolean;
+  version: string | null;
+  started_at: string | null;
+  last_beat_at: string | null;
+}
+
+export interface PlatformInfo {
+  platform: Platform;
+  items: number;
+  scraper: ScraperState | null;
+}
+
 export interface Overview {
-  scraper: {
-    state: string;
-    healthy: boolean;
-    version: string;
-    started_at: string;
-    last_beat_at: string;
-  };
+  /** Scraper de la plateforme demandée (le premier sans filtre, `never_started` s'il n'y en a aucun). */
+  scraper: ScraperState;
+  /** Un par plateforme qui a déjà battu (filtré par `platform`). */
+  scrapers: ScraperState[];
   items: { total: number; last_hour: number; last_24h: number; with_catalog: number };
   requests: {
     per_min: number;
@@ -46,6 +62,8 @@ export interface LogEvent {
   level: LogLevel;
   component: string;
   event: string;
+  /** Absent seulement sur les événements d'avant la migration 006. */
+  platform?: Platform;
   data: Record<string, unknown>;
 }
 
@@ -54,9 +72,11 @@ export interface EventsQuery {
   level?: LogLevel;
   component?: string;
   before_id?: number;
+  platform?: Platform;
 }
 
 export interface ProxyHealth {
+  platform: Platform;
   proxy: string;
   healthy: boolean;
   score: number;
@@ -73,6 +93,7 @@ export interface ProxyHealth {
 }
 
 export interface CoverageCatalog {
+  platform: Platform;
   catalog_id: number;
   path: string;
   last_run_at: string | null;
@@ -92,10 +113,11 @@ export interface CoverageQuery {
   sort?: string;
   limit?: number;
   offset?: number;
+  platform?: Platform;
 }
 
 export interface Market {
-  top_catalogs: { catalog_id: number; path: string; n: number; median_cents: number }[];
+  top_catalogs: { platform: Platform; catalog_id: number; path: string; n: number; median_cents: number }[];
   top_brands: { brand: string; n: number; median_cents: number }[];
   conditions: { condition: string; n: number; median_cents: number }[];
   price_histogram: { from_cents: number; to_cents: number; n: number }[];
@@ -105,9 +127,11 @@ export interface Market {
 export interface MarketQuery {
   catalog_id?: number;
   days?: number;
+  platform?: Platform;
 }
 
 export interface Deal {
+  platform: Platform;
   id: number;
   title: string;
   price_cents: number;
@@ -121,6 +145,8 @@ export interface Deal {
   catalog_path: string | null;
   url: string;
   photo_url: string | null;
+  /** Leboncoin seulement, sinon `null`. */
+  city: string | null;
   first_seen_at: string;
 }
 
@@ -129,11 +155,13 @@ export interface DealsQuery {
   brand?: string;
   max_ratio?: number;
   limit?: number;
+  platform?: Platform;
 }
 
 export type ItemsSort = "recent" | "price_asc" | "price_desc" | "favourites";
 
 export interface Item {
+  platform: Platform;
   id: number;
   title: string;
   price_cents: number;
@@ -145,13 +173,18 @@ export interface Item {
   catalog_path: string | null;
   url: string;
   photo_url: string | null;
-  favourite_count: number;
+  favourite_count: number | null;
+  /** Leboncoin seulement, sinon `null`. */
+  city: string | null;
+  zipcode: string | null;
   first_seen_at: string;
   last_seen_at: string;
 }
 
 export interface ItemsPage {
   total: number;
+  /** Vrai si `total` est plafonné (10 000 et plus). */
+  total_capped?: boolean;
   items: Item[];
 }
 
@@ -164,9 +197,11 @@ export interface ItemsQuery {
   sort?: ItemsSort;
   limit?: number;
   offset?: number;
+  platform?: Platform;
 }
 
 export interface CatalogNode {
+  platform: Platform;
   id: number;
   parent_id: number | null;
   title: string;
@@ -177,15 +212,16 @@ export interface CatalogNode {
 
 /** Ce que les pages consomment : le client réel et le mock l'implémentent tous deux. */
 export interface Api {
-  overview(): Promise<Overview>;
-  metrics(window: MetricsWindow, bucket: number): Promise<MetricBucket[]>;
+  platforms(): Promise<PlatformInfo[]>;
+  overview(platform?: Platform): Promise<Overview>;
+  metrics(window: MetricsWindow, bucket: number, platform?: Platform): Promise<MetricBucket[]>;
   events(q?: EventsQuery): Promise<LogEvent[]>;
-  proxies(): Promise<ProxyHealth[]>;
+  proxies(platform?: Platform): Promise<ProxyHealth[]>;
   coverage(q?: CoverageQuery): Promise<Coverage>;
   market(q?: MarketQuery): Promise<Market>;
   deals(q?: DealsQuery): Promise<Deal[]>;
   items(q?: ItemsQuery): Promise<ItemsPage>;
-  catalogs(): Promise<CatalogNode[]>;
+  catalogs(platform?: Platform): Promise<CatalogNode[]>;
   /** Abonnement au flux live ; rend une fonction de désabonnement. */
   /**
    * Flux live. `lastId` : plus grand id déjà reçu (historique) ; le serveur rejoue la suite.
