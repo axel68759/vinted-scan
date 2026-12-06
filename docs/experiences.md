@@ -138,7 +138,7 @@ Les 29 premières minutes de chaque palier d'endurance sont journalisées minute
 Arrêt après 2 requêtes. L'accueil ne contient aucune annonce dans son `__NEXT_DATA__`, mais il liste 92 catégories (`/c/<slug>`).
 
 **Décisions.**
-- **Constat** : l'API de recherche demande un cookie Datadome obtenu en exécutant le JavaScript du challenge. Une empreinte TLS ne suffit pas, alors qu'elle suffit sur Vinted.
+- **Constat** : depuis l'IPv4 du VPS, une empreinte TLS seule ne suffit pas (elle suffit sur Vinted) : la première requête API reçoit un challenge Datadome. **Hypothèses non départagées** (un seul 403 observé) : réputation de l'IP, en-têtes ou cookies manquants, ou JavaScript du challenge obligatoire. Les chiffres sur l'accueil (pas d'annonce dans `__NEXT_DATA__`, 92 catégories) viennent de l'analyse de la réponse enregistrée, pas d'une mesure de la sonde.
 - **Pas de nouvelle tentative cette nuit** : chaque challenge supplémentaire dégrade la réputation de l'IPv4 du VPS, que le scraper Vinted utilise pendant l'observation du débit adaptatif.
 - **Retenu pour le chantier** : on construit tout le reste (abstraction source, schéma, faux leboncoin, dashboard). Le parseur suit la forme publique connue de `finder/search` ; il est marqué « non validé sur réel » (critère 6 du contrat, voir `IMPOSSIBLE.md`).
 - **Pistes pour Axel, à mesurer avant de choisir** : (a) les pages SSR `/recherche?category=…`, qui renvoient peut-être les annonces dans `__NEXT_DATA__` (l'accueil SSR passe) ; (b) les proxies maison, résidentiels ; (c) un navigateur sans tête (Playwright) qui résout le challenge puis réutilise le cookie, au prix d'un coût CPU et mémoire bien plus élevé.

@@ -88,6 +88,11 @@ async def test_cursors_are_per_platform(clean: asyncpg.Pool) -> None:
         ("vinted", "feed:23"),
         ("vinted", "global"),
     ]
+    # Rechargés depuis la base, chaque planificateur ne voit que ses propres curseurs.
+    fresh = Scheduler(s, clean, global_feed=False, platform="leboncoin")
+    await fresh.load()
+    assert sorted(fresh.cursors) == ["feed:22"]
+    assert all(c.catalog_id == 22 for c in fresh.cursors.values())
     # Le retrait des catégories disparues ne touche que sa plateforme.
     await lbc.ensure_cursors([99])
     assert (
