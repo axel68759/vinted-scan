@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     locale: str = "fr-FR"
     impersonate: str = "chrome"
 
+    # Cibles leboncoin (docs/leboncoin-api.md ; surchargées par le faux leboncoin en test).
+    # La clé d'API est publique (servie dans le JS du site), ce n'est pas un secret.
+    lbc_web_url: str = "https://www.leboncoin.fr"
+    lbc_api_url: str = "https://api.leboncoin.fr"
+    lbc_api_key: str = "ba0c2dad52b3ec"
+    lbc_per_page: int = 35
+    # Leboncoin plafonne une recherche à environ 100 pages (à vérifier sur le réel).
+    lbc_pagination_cap: int = 3500
+
     # Proxies : une URL par ligne ou séparées par des virgules. Vide = connexion directe.
     proxy_urls: SecretStr = SecretStr("")
     proxy_file: str | None = None

@@ -11,4 +11,6 @@ def make_source(settings: Settings) -> Source:
         from vscan.sources.vinted import VintedSource
 
         return VintedSource(settings)
-    raise NotImplementedError(f"plateforme {settings.platform!r} pas encore disponible")
+    from vscan.sources.leboncoin import LeboncoinSource
+
+    return LeboncoinSource(settings)
