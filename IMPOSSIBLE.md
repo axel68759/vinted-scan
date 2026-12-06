@@ -15,6 +15,6 @@ Une entrée par tentative :
 
 - Prompt : « étendre le scraper et son interface à leboncoin » (chantier `leboncoin`, étape 0 : sonde).
 - Contexte : Opus 5.5 ; `curl_cffi` avec l'empreinte `chrome`, IPv4 du VPS (leboncoin n'a pas d'IPv6), sans proxy, clé publique `api_key` du site.
-- Check qui a échoué : `uv run python scripts/probe_leboncoin.py /tmp/lbc-probe` → l'accueil répond 200, mais `POST https://api.leboncoin.fr/finder/search` répond 403 avec un challenge Datadome dès la première requête. Arrêt volontaire, pour ne pas exposer l'IP du scraper Vinted.
-- Conséquence : le parseur leboncoin n'est validé que contre le faux leboncoin (critère 6 non tenu).
+- Check qui a échoué : `uv run python scripts/probe_leboncoin.py /tmp/lbc-probe` → l'accueil répond 200, mais `POST https://api.leboncoin.fr/finder/search` répond 403 avec un challenge Datadome dès la première requête API (la 2e au total). Arrêt volontaire, pour ne pas exposer l'IP du scraper Vinted.
+- Conséquence : le parseur leboncoin n'est validé que contre le faux leboncoin. Le critère 6 est tenu par son repli prévu (« non validé sur réel » + cette entrée) ; la validation sur réel reste à faire.
 - Retenté : —
