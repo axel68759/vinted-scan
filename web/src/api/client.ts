@@ -29,16 +29,17 @@ async function getJson<T>(path: string, params?: Params): Promise<T> {
 
 /** Client réel : fetch typé vers l'API FastAPI (même origine, pas de CORS). */
 export const httpApi: Api = {
-  overview: () => getJson("overview"),
-  metrics: (window, bucket) => getJson("metrics", { window, bucket }),
+  platforms: () => getJson("platforms"),
+  overview: (platform) => getJson("overview", { platform }),
+  metrics: (window, bucket, platform) => getJson("metrics", { window, bucket, platform }),
   events: (q = {}) => getJson("events", { ...q }),
-  proxies: () => getJson("proxies"),
+  proxies: (platform) => getJson("proxies", { platform }),
   coverage: (q = {}) => getJson("coverage", { ...q }),
   market: (q = {}) => getJson("market", { ...q }),
   deals: (q = {}) => getJson("deals", { ...q }),
   items: (q = {}) => getJson("items", { ...q }),
-  catalogs: () => getJson("catalogs"),
-  stream(onEvent, onStatus, lastId) {
+  catalogs: (platform) => getJson("catalogs", { platform }),
+  stream(onEvent, onStatus, lastId, platform) {
     const setStatus = (s: StreamStatus) => onStatus?.(s);
     let seen = lastId ?? null;
     let es: EventSource | null = null;
@@ -49,7 +50,7 @@ export const httpApi: Api = {
     const open = () => {
       setStatus("connecting");
       // Reprise après le dernier id vu (historique, puis flux) : rien ne se perd entre les deux.
-      es = new EventSource(buildUrl("events/stream", { last_id: seen }));
+      es = new EventSource(buildUrl("events/stream", { last_id: seen, platform }));
       es.addEventListener("open", () => {
         delay = 1000;
         setStatus("open");
@@ -76,6 +77,12 @@ export const httpApi: Api = {
         } catch {
           // ligne illisible : ignorée
         }
+      });
+      // Le ping porte l'id vu par le serveur (ids des autres plateformes compris, en vue
+      // filtrée) : une réouverture repart de là, pas du dernier log reçu.
+      es.addEventListener("ping", (msg) => {
+        const id = Number((msg as MessageEvent<string>).lastEventId);
+        if (Number.isSafeInteger(id) && id > 0 && (seen === null || id > seen)) seen = id;
       });
     };
     open();

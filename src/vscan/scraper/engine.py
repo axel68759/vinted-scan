@@ -26,8 +26,9 @@ from vscan.scraper.scheduler import (
     next_interval,
     retry_delay,
 )
+from vscan.sources import make_source
+from vscan.sources.base import SearchQuery, iter_leaves
 from vscan.stats import compute_market_stats, refresh_market_snapshot
-from vscan.vinted import flatten_catalogs, iter_leaves, search_params
 
 log = get_logger("scheduler")
 
@@ -43,8 +44,12 @@ class Engine:
         self.status = status
         self.proxies = ProxyPool.from_settings(settings)
         self.metrics = Metrics()
-        self.meter = TrafficMeter(settings.proxy_budget_bytes, settings.proxy_traffic_overhead)
-        self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter)
+        self.source = make_source(settings)
+        self.platform = self.source.name
+        self.meter = TrafficMeter(
+            settings.proxy_budget_bytes, settings.proxy_traffic_overhead, self.platform
+        )
+        self.fetcher = Fetcher(settings, self.proxies, self.metrics, self.meter, self.source)
         self._budget_logged = False
         self._saved_level = 0
         self.governor: RateGovernor | None = None
@@ -66,7 +71,9 @@ class Engine:
                     raise ScrapingHalted
 
             self.fetcher.gate = gate
-        self.scheduler = Scheduler(settings, db)
+        self.scheduler = Scheduler(
+            settings, db, global_feed=self.source.has_global_feed, platform=self.platform
+        )
         self.tasks_done = 0
         self.items_new = 0
         self.started = time.monotonic()
@@ -76,22 +83,25 @@ class Engine:
     async def leaves(self) -> list[int]:
         if self.settings.catalog_ids:
             return list(self.settings.catalog_ids)
-        rows = await self.db.fetch("SELECT id FROM catalogs WHERE is_leaf ORDER BY id")
+        rows = await self.db.fetch(
+            "SELECT id FROM catalogs WHERE platform = $1 AND is_leaf ORDER BY id", self.platform
+        )
         return [r["id"] for r in rows]
 
     async def refresh_catalogs(self) -> int:
-        tree = await self.fetcher.catalog_tree()
-        cats = flatten_catalogs(tree)
-        n = await upsert_catalogs(self.db, cats)
+        cats = await self.fetcher.catalogs()
+        n = await upsert_catalogs(self.db, cats, self.platform)
         leaves = sum(1 for _ in iter_leaves(cats))
         log.info("catalogs.refresh", component="catalogs", catalogs=n, leaves=leaves)
         return n
 
     async def bootstrap(self) -> None:
-        """Arbre des catégories (avec backoff si Vinted refuse), puis curseurs."""
+        """Arbre des catégories (avec backoff si la plateforme refuse), puis curseurs."""
         await self.meter.load(self.db)
         if self.governor is not None:
-            level = await self.db.fetchval("SELECT level FROM rate_control WHERE id = 1")
+            level = await self.db.fetchval(
+                "SELECT level FROM rate_control WHERE platform = $1", self.platform
+            )
             self.governor.level = self._saved_level = min(int(level or 0), HALTED)
         delay = 10.0
         while not self._stopped():
@@ -101,7 +111,9 @@ class Engine:
             except BudgetExhausted:
                 break
             except Exception as exc:  # réseau, blocage, format changé : on réessaie plus tard
-                known = await self.db.fetchval("SELECT count(*) FROM catalogs WHERE is_leaf")
+                known = await self.db.fetchval(
+                    "SELECT count(*) FROM catalogs WHERE platform = $1 AND is_leaf", self.platform
+                )
                 log.warning(
                     "catalogs.refresh_failed",
                     component="catalogs",
@@ -143,7 +155,19 @@ class Engine:
         if self.governor is not None:
             background.append(self._every(self.settings.boost_tick_s, self._regulate, "regulate"))
         workers = [self._worker(i) for i in range(n_workers)]
-        log.info("engine.start", workers=n_workers, proxies=len(self.proxies.slots))
+        log.info(
+            "engine.start",
+            platform=self.platform,
+            workers=n_workers,
+            proxies=len(self.proxies.slots),
+        )
+        if self.platform == "leboncoin" and not self.settings.proxy_list():
+            log.warning(
+                "engine.no_proxy",
+                component="client",
+                hint="leboncoin sans proxy : connexion directe depuis l'IP du VPS, refusée par"
+                " Datadome et risquée pour Vinted (docs/deploiement.md, section Leboncoin)",
+            )
         try:
             await asyncio.gather(*background, *workers)
         finally:
@@ -206,7 +230,13 @@ class Engine:
 
     async def _store(self, c: Cursor, proxy: str, items: list[Any]) -> tuple[int, int, int]:
         """Rend (nouvelles, mises à jour, nouvellement rattachées à la catégorie)."""
-        res = await upsert_items(self.db, items, source=SOURCES[c.kind], catalog_id=c.catalog_id)
+        res = await upsert_items(
+            self.db,
+            items,
+            source=SOURCES[c.kind],
+            catalog_id=c.catalog_id,
+            platform=self.platform,
+        )
         self.metrics.record_items(proxy, res.new, res.updated)
         self.items_new += res.new
         return res.new, res.updated, res.attributed
@@ -225,7 +255,7 @@ class Engine:
         failed = False
         for page in range(1, max_pages + 1):
             r = await self._fetch(
-                search_params(page=page, catalog_id=c.catalog_id),
+                SearchQuery(page=page, catalog_id=c.catalog_id),
                 kind=c.kind,
                 catalog_id=c.catalog_id,
             )
@@ -241,7 +271,7 @@ class Engine:
             updated_total += updated - attributed
             page_full_new = bool(r.page.items) and fresh == len(r.page.items)
             # On s'arrête dès qu'on retombe sur des annonces connues ou en fin de résultats.
-            if not page_full_new or len(r.page.items) < self.settings.per_page // 2:
+            if not page_full_new or len(r.page.items) < self.source.per_page // 2:
                 break
         c.runs += 1
         if failed and pages == 0:
@@ -277,7 +307,7 @@ class Engine:
             failed=failed,
         )
 
-    async def _fetch(self, params: dict[str, Any], **ctx: Any) -> FetchResult:
+    async def _fetch(self, query: SearchQuery, **ctx: Any) -> FetchResult:
         """Une page, relancée tout de suite sur un AUTRE proxy si celui-ci est bloqué (429/403)
         ou injoignable, tant qu'un proxy sain jamais essayé pour cette page existe (au plus
         RETRY_OTHER_PROXY essais).
@@ -288,18 +318,18 @@ class Engine:
         """
         attempts = min(RETRY_OTHER_PROXY, len(self.proxies.slots))
         tried: set[str] = set()
-        r = await self.fetcher.items(params, **ctx)
+        r = await self.fetcher.items(query, **ctx)
         for attempt in range(2, attempts + 1):
             tried.add(r.proxy)
             if r.outcome not in RETRYABLE or self.proxies.healthy_count(exclude=tried) == 0:
                 break
             log.info("request.retry", component="client", attempt=attempt, after=r.proxy, **ctx)
-            r = await self.fetcher.items(params, exclude=frozenset(tried), **ctx)
+            r = await self.fetcher.items(query, exclude=frozenset(tried), **ctx)
         return r
 
     async def _backfill_page(self, c: Cursor) -> None:
         r = await self._fetch(
-            search_params(
+            SearchQuery(
                 page=c.page,
                 catalog_id=c.catalog_id,
                 price_from_cents=c.price_from_cents,
@@ -330,7 +360,7 @@ class Engine:
             updated=updated,
             total=r.page.total_entries,
         )
-        if c.page == 1 and r.page.total_entries >= self.settings.pagination_cap:
+        if c.page == 1 and r.page.total_entries >= self.source.pagination_cap:
             children = await self.scheduler.split(c)
             if children:
                 log.info("backfill.split", children=[ch.key for ch in children], **fields)
@@ -397,17 +427,18 @@ class Engine:
             # Réessayé à chaque tick tant que l'écriture n'a pas réussi.
             await self.db.execute(
                 """
-                INSERT INTO rate_control (id, level) VALUES (1, $1)
-                ON CONFLICT (id) DO UPDATE SET level = EXCLUDED.level, updated_at = now()
+                INSERT INTO rate_control (platform, level) VALUES ($2, $1)
+                ON CONFLICT (platform) DO UPDATE SET level = EXCLUDED.level, updated_at = now()
                 """,
                 gov.level,
+                self.platform,
             )
             self._saved_level = gov.level
 
     async def _flush(self) -> None:
         await self.meter.save(self.db)
-        await self.metrics.flush(self.db)
-        await persist_state(self.db, self.proxies.slots)
+        await self.metrics.flush(self.db, self.platform)
+        await persist_state(self.db, self.proxies.slots, self.platform)
         self.status.update(
             state=(
                 "budget_exhausted"
@@ -431,8 +462,9 @@ class Engine:
 
     async def _stats(self) -> None:
         started = time.monotonic()
-        groups = await compute_market_stats(self.db, self.settings.stats_window_days)
-        await refresh_market_snapshot(self.db, self.settings.stats_window_days)
+        days = self.settings.stats_window_days
+        groups = await compute_market_stats(self.db, days, self.platform)
+        await refresh_market_snapshot(self.db, days, self.platform)
         log.info(
             "stats.done",
             component="stats",
@@ -442,11 +474,15 @@ class Engine:
 
     async def _purge(self) -> None:
         ev = await self.db.execute(
-            "DELETE FROM scrape_events WHERE ts < now() - make_interval(days => $1)",
+            "DELETE FROM scrape_events"
+            " WHERE platform = $2 AND ts < now() - make_interval(days => $1)",
             self.settings.events_retention_days,
+            self.platform,
         )
         mt = await self.db.execute(
-            "DELETE FROM metrics_minute WHERE minute < now() - make_interval(days => $1)",
+            "DELETE FROM metrics_minute"
+            " WHERE platform = $2 AND minute < now() - make_interval(days => $1)",
             self.settings.metrics_retention_days,
+            self.platform,
         )
         log.info("retention.purge", events=ev, metrics=mt)

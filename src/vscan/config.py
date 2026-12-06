@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import quote
 
 from pydantic import Field, SecretStr
@@ -21,11 +22,23 @@ class Settings(BaseSettings):
     db_password: SecretStr = SecretStr("vscan")
     db_name: str = "vscan"
 
+    # Plateforme scrapée par CE processus (un processus scraper par plateforme).
+    platform: Literal["vinted", "leboncoin"] = "vinted"
+
     # Cibles Vinted (surchargées par le faux serveur en test).
     vinted_web_url: str = "https://www.vinted.fr"
     vinted_api_url: str = "https://api.vinted.fr"
     locale: str = "fr-FR"
     impersonate: str = "chrome"
+
+    # Cibles leboncoin (docs/leboncoin-api.md ; surchargées par le faux leboncoin en test).
+    # La clé d'API est publique (servie dans le JS du site), ce n'est pas un secret.
+    lbc_web_url: str = "https://www.leboncoin.fr"
+    lbc_api_url: str = "https://api.leboncoin.fr"
+    lbc_api_key: str = "ba0c2dad52b3ec"
+    lbc_per_page: int = 35
+    # Leboncoin plafonne une recherche à environ 100 pages (à vérifier sur le réel).
+    lbc_pagination_cap: int = 3500
 
     # Proxies : une URL par ligne ou séparées par des virgules. Vide = connexion directe.
     proxy_urls: SecretStr = SecretStr("")

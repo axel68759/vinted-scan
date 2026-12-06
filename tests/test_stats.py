@@ -7,8 +7,8 @@ import asyncpg
 from tests.test_repo import item
 from vscan.config import Settings
 from vscan.db.repo import upsert_catalogs, upsert_items
+from vscan.sources.vinted import Catalog
 from vscan.stats import compute_market_stats, find_deals, market_overview, refresh_market_snapshot
-from vscan.vinted import Catalog
 
 
 async def seed(pool: asyncpg.Pool) -> None:
@@ -56,12 +56,14 @@ async def test_market_overview_and_snapshot(clean: asyncpg.Pool) -> None:
     assert sum(h["n"] for h in m["price_histogram"]) == 37
     assert m["daily"][0]["new_items"] == 37
     # Une catégorie parente couvre ses sous-catégories.
-    sub = await market_overview(clean, 30, catalog_id=1)
+    sub = await market_overview(clean, 30, catalog_id=1, platform="vinted")
     assert sum(h["n"] for h in sub["price_histogram"]) == 37
-    only = await market_overview(clean, 30, catalog_id=11)
+    only = await market_overview(clean, 30, catalog_id=11, platform="vinted")
     assert sum(h["n"] for h in only["price_histogram"]) == 6
     await refresh_market_snapshot(clean, 30)
-    assert await clean.fetchval("SELECT count(*) FROM market_snapshot") == 1
+    # Un instantané pour la plateforme du scraper et un pour toutes les plateformes.
+    scopes = [r[0] for r in await clean.fetch("SELECT scope FROM market_snapshot ORDER BY 1")]
+    assert scopes == ["all", "vinted"]
 
 
 async def test_deal_filters_measured_on_real_data(clean: asyncpg.Pool) -> None:

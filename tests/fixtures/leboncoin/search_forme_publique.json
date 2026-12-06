@@ -1,0 +1,79 @@
+{
+ "_note": "Forme PUBLIQUE supposée de POST /finder/search, écrite à la main : la sonde réelle du 2026-12-06 a été bloquée par Datadome (docs/leboncoin-api.md). À remplacer par une réponse réelle anonymisée dès qu'une sonde passe.",
+ "total": 1234,
+ "max_pages": 100,
+ "ads": [
+  {
+   "list_id": 2871000001,
+   "first_publication_date": "2026-12-05 21:14:03",
+   "status": "active",
+   "category_id": "22",
+   "category_name": "Vêtements",
+   "subject": "Veste Levi's",
+   "body": "Portée deux fois.",
+   "url": "https://www.leboncoin.fr/ad/vetements/2871000001",
+   "price": [
+    45
+   ],
+   "images": {
+    "thumb_url": "https://img.leboncoin.fr/api/v1/lbcpb1/images/aa/thumb.jpg",
+    "nb_images": 2,
+    "urls": [
+     "https://img.leboncoin.fr/api/v1/lbcpb1/images/aa/large.jpg"
+    ]
+   },
+   "attributes": [
+    {
+     "key": "clothing_brand_a",
+     "value": "levis",
+     "value_label": "Levi's"
+    },
+    {
+     "key": "condition",
+     "value": "2",
+     "value_label": "Très bon état"
+    },
+    {
+     "key": "clothing_tag",
+     "value": "m",
+     "value_label": "M"
+    }
+   ],
+   "location": {
+    "city": "Lille",
+    "zipcode": "59000",
+    "department_name": "Nord",
+    "lat": 50.63,
+    "lng": 3.06
+   },
+   "owner": {
+    "store_id": "41234",
+    "user_id": "4f1c-uuid",
+    "type": "private",
+    "name": "Jean D."
+   },
+   "has_phone": true
+  },
+  {
+   "list_id": 2871000002,
+   "category_id": "15",
+   "subject": "Ordinateur portable",
+   "url": "/ad/2871000002",
+   "price": [
+    129
+   ],
+   "price_cents": 12990,
+   "attributes": [],
+   "owner": {
+    "store_id": "77",
+    "type": "pro"
+   }
+  },
+  {
+   "list_id": 2871000003,
+   "category_id": "22",
+   "subject": "Sans prix",
+   "attributes": []
+  }
+ ]
+}

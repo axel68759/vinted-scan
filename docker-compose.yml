@@ -48,6 +48,37 @@ services:
       retries: 4
       start_period: 20s
 
+  # Leboncoin : désactivé par défaut (profil). Pour le lancer :
+  #   docker compose --profile leboncoin up -d scraper-lbc
+  # Même image, même base ; ses curseurs, proxies, budget et régulateur sont séparés de ceux de
+  # Vinted. Ses réglages propres passent par VSCAN_LBC_* dans .env, et ses proxies par
+  # VSCAN_LBC_PROXY_URLS (sinon connexion directe, que Datadome refuse depuis le VPS :
+  # docs/leboncoin-api.md).
+  scraper-lbc:
+    <<: *app
+    profiles: [leboncoin]
+    command: ["vscan-scraper"]
+    environment:
+      VSCAN_PLATFORM: leboncoin
+      VSCAN_DB_HOST: db
+      VSCAN_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      VSCAN_DATABASE_URL: ""
+      # .env est partagé avec le scraper Vinted : proxies, budget, catégories, workers et
+      # plancher du régulateur sont remplacés ici. Les autres réglages (intervalles, cooldowns,
+      # seuils de blocage, backfill) restent communs aux deux plateformes.
+      VSCAN_PROXY_URLS: ${VSCAN_LBC_PROXY_URLS:-}
+      VSCAN_PROXY_FILE: ${VSCAN_LBC_PROXY_FILE:-}
+      VSCAN_PROXY_BUDGET_BYTES: ${VSCAN_LBC_PROXY_BUDGET_BYTES:-0}
+      VSCAN_CATALOG_IDS: ${VSCAN_LBC_CATALOG_IDS:-[]}
+      VSCAN_WORKERS_PER_PROXY: ${VSCAN_LBC_WORKERS_PER_PROXY:-1}
+      VSCAN_BOOST_MIN_INTERVAL_S: ${VSCAN_LBC_BOOST_MIN_INTERVAL_S:-0}
+    healthcheck:
+      test: ["CMD", "python", "-m", "vscan.scraper.health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
   api:
     <<: *app
     command: ["vscan-api"]

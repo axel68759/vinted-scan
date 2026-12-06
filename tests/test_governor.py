@@ -283,7 +283,7 @@ async def test_engine_speeds_up_then_backs_off_then_halts_and_stays_halted(
 
 async def _until_level(db: asyncpg.Pool, level: int) -> None:
     """Le niveau est écrit en base juste après le changement en mémoire : on l'attend."""
-    while await db.fetchval("SELECT level FROM rate_control WHERE id = 1") != level:  # noqa: ASYNC110
+    while await db.fetchval("SELECT level FROM rate_control WHERE platform = 'vinted'") != level:  # noqa: ASYNC110
         await asyncio.sleep(0.05)
 
 

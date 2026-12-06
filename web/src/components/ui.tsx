@@ -1,16 +1,37 @@
 import type { ReactNode } from "react";
+import { PlatformScope, PlatformSegmented } from "./Platform";
+import { usePlatformUi } from "../platform/PlatformContext";
 import { AlertTriangle, CheckCircle2, CircleAlert, CircleDashed, Info, XCircle } from "lucide-react";
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
+  const ui = usePlatformUi();
   return (
-    <header className="page-header">
-      <div>
+    <header className="page-header" data-ui={ui}>
+      <div className="page-head-main">
         <h1 className="page-title">
-          <span className="page-crumb">vinted-scan</span>
+          <span className="page-crumb">
+            vscan
+            {ui === "b" && (
+              <>
+                <span className="page-crumb-sep" aria-hidden="true">
+                  ·
+                </span>
+                <PlatformScope />
+              </>
+            )}
+          </span>
           <span className="page-name">{title}</span>
         </h1>
         {subtitle && <p className="page-subtitle">{subtitle}</p>}
       </div>
+      {ui === "a" && (
+        <div className="page-scope">
+          <span className="page-scope-label" aria-hidden="true">
+            Plateforme
+          </span>
+          <PlatformSegmented />
+        </div>
+      )}
       {actions && <div className="page-actions">{actions}</div>}
     </header>
   );

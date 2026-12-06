@@ -201,7 +201,9 @@ class ProxyPool:
         return cooldown
 
 
-async def persist_state(pool: asyncpg.Pool, slots: list[ProxySlot]) -> None:
+async def persist_state(
+    pool: asyncpg.Pool, slots: list[ProxySlot], platform: str = "vinted"
+) -> None:
     """Copie l'état des proxies dans `proxy_state` pour le dashboard (libellés seulement)."""
     now_mono = time.monotonic()
     now = datetime.now(UTC)
@@ -211,14 +213,15 @@ async def persist_state(pool: asyncpg.Pool, slots: list[ProxySlot]) -> None:
 
     await pool.execute(
         """
-        INSERT INTO proxy_state (proxy, healthy, score, interval_s, cooldown_until,
+        INSERT INTO proxy_state (platform, proxy, healthy, score, interval_s, cooldown_until,
             consecutive_failures, last_status, last_used_at, requests_total, ok_total, updated_at)
-        SELECT p, h, sc, i, cd, cf, ls, now(), rt, ok, now()
+        SELECT $10, p, h, sc, i, cd, cf, ls, now(), rt, ok, now()
         FROM unnest($1::text[], $2::bool[], $3::real[], $4::real[], $5::timestamptz[],
                     $6::int[], $7::text[], $8::bigint[], $9::bigint[])
              AS t(p, h, sc, i, cd, cf, ls, rt, ok)
-        ON CONFLICT (proxy) DO UPDATE SET healthy = EXCLUDED.healthy, score = EXCLUDED.score,
-            interval_s = EXCLUDED.interval_s, cooldown_until = EXCLUDED.cooldown_until,
+        ON CONFLICT (platform, proxy) DO UPDATE SET healthy = EXCLUDED.healthy,
+            score = EXCLUDED.score, interval_s = EXCLUDED.interval_s,
+            cooldown_until = EXCLUDED.cooldown_until,
             consecutive_failures = EXCLUDED.consecutive_failures,
             last_status = EXCLUDED.last_status, requests_total = EXCLUDED.requests_total,
             ok_total = EXCLUDED.ok_total, updated_at = now(),
@@ -234,8 +237,11 @@ async def persist_state(pool: asyncpg.Pool, slots: list[ProxySlot]) -> None:
         [s.last_status for s in slots],
         [s.requests_total for s in slots],
         [s.ok_total for s in slots],
+        platform,
     )
     # Les proxies retirés de la configuration disparaissent du dashboard.
     await pool.execute(
-        "DELETE FROM proxy_state WHERE NOT (proxy = ANY($1::text[]))", [s.label for s in slots]
+        "DELETE FROM proxy_state WHERE platform = $2 AND NOT (proxy = ANY($1::text[]))",
+        [s.label for s in slots],
+        platform,
     )

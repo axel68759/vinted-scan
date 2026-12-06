@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncpg
 
 from vscan.db.repo import upsert_catalogs, upsert_items
-from vscan.vinted import Catalog, Item
+from vscan.sources.vinted import Catalog, Item
 
 
 def item(i: int, price: int = 1000, **kw: object) -> Item:
@@ -79,7 +79,7 @@ async def test_large_batch_is_chunked(clean: asyncpg.Pool) -> None:
 
 
 async def test_hostile_text_is_stored(clean: asyncpg.Pool) -> None:
-    from vscan.vinted import parse_item
+    from vscan.sources.vinted import parse_item
 
     it = parse_item({"id": 5, "title": "a\x00b\ud800c", "price": {"amount": "1"}})
     assert it is not None

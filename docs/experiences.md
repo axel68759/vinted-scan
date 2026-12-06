@@ -122,3 +122,51 @@ Les 29 premières minutes de chaque palier d'endurance sont journalisées minute
 - **Retenu** : une adresse IPv6 du VPS a tenu 6 req/s pendant 30 min. On accélère la production avec un régulateur piloté par le retard, et un arrêt sur blocages répétés (chantier `debit-adaptatif`, `docs/contrats/debit-adaptatif.md`). Limite dure **proposée** : 4 req/s (marge sous 6), à valider par Axel avant la mise en production.
 - **À vérifier en production** : ces mesures portent sur l'IPv6, alors que la production sort en IPv4. Le régulateur n'empêche pas les blocages, il les borne : au premier, il ralentit et retire le rattrapage du retard ; au second, il arrête le scraper.
 - **Coût** : environ 1 Go de trafic sur le VPS (inclus dans ses 20 To), aucune dépense.
+
+## 2026-12-06 — Sonde leboncoin depuis le VPS (chantier `leboncoin`, étape 0)
+
+**Question.** Le VPS passe-t-il la protection Datadome de leboncoin avec le même client que pour Vinted (`curl_cffi`, empreinte Chrome) ? Quelle forme ont les réponses de `POST api.leboncoin.fr/finder/search` ?
+
+**Protocole.** `scripts/probe_leboncoin.py` : accueil `www.leboncoin.fr`, puis 4 recherches prévues (Vêtements p0 et p1, Informatique dans une tranche de prix, offset haut pour trouver le plafond), clé publique `api_key` du site. Garde-fous : au plus 12 requêtes, 6 s d'écart, arrêt à la première réponse qui n'est pas un 200. Leboncoin n'a pas d'IPv6 : la sonde sort par **l'IPv4 du VPS, la même que le scraper Vinted de production**, d'où ce plafond serré.
+
+**Résultats.**
+| Requête | Statut | Taille | Challenge Datadome |
+|---|---|---|---|
+| `GET /` (accueil) | 200 | 527 Ko | non |
+| `POST /finder/search` (Vêtements, offset 0) | **403** | 442 o | **oui** (`geo.captcha-delivery.com`) |
+
+Arrêt après 2 requêtes. L'accueil ne contient aucune annonce dans son `__NEXT_DATA__`, mais il liste 92 catégories (`/c/<slug>`).
+
+**Décisions.**
+- **Constat** : depuis l'IPv4 du VPS, une empreinte TLS seule ne suffit pas (elle suffit sur Vinted) : la première requête API reçoit un challenge Datadome. **Hypothèses non départagées** (un seul 403 observé) : réputation de l'IP, en-têtes ou cookies manquants, ou JavaScript du challenge obligatoire. Les chiffres sur l'accueil (pas d'annonce dans `__NEXT_DATA__`, 92 catégories) viennent de l'analyse de la réponse enregistrée, pas d'une mesure de la sonde.
+- **Pas de nouvelle tentative cette nuit** : chaque challenge supplémentaire dégrade la réputation de l'IPv4 du VPS, que le scraper Vinted utilise pendant l'observation du débit adaptatif.
+- **Retenu pour le chantier** : on construit tout le reste (abstraction source, schéma, faux leboncoin, dashboard). Le parseur suit la forme publique connue de `finder/search` ; il est marqué « non validé sur réel » (critère 6 du contrat, voir `IMPOSSIBLE.md`).
+- **Pistes pour Axel, à mesurer avant de choisir** : (a) les pages SSR `/recherche?category=…`, qui renvoient peut-être les annonces dans `__NEXT_DATA__` (l'accueil SSR passe) ; (b) les proxies maison, résidentiels ; (c) un navigateur sans tête (Playwright) qui résout le challenge puis réutilise le cookie, au prix d'un coût CPU et mémoire bien plus élevé.
+- **Coût** : 2 requêtes, environ 530 Ko.
+
+## 2026-12-06 — Dashboard : présentation de la plateforme (chantier `leboncoin`, étape 3B)
+
+- **Question** : où mettre le sélecteur global Tous / Vinted / Leboncoin, et comment marquer la plateforme de chaque ligne, sans perdre la lisibilité (demande d'Axel) ?
+- **Options** (les deux restent dans le code, `?ui=a|b`, retenue dans `localStorage` comme `?theme`) :
+  - **A « En-tête »** : contrôle segmenté « Plateforme » dans le coin haut droit de l'en-tête de chaque page (même composant que la fenêtre des courbes), badge en pastille teintée sur chaque ligne.
+  - **B « Barre latérale »** : liste « Source » sous la navigation, un point de couleur par plateforme ; badge point + nom ; rappel de la plateforme dans le fil d'Ariane (« VSCAN · ● LEBONCOIN »), car le sélecteur est loin du contenu.
+  - Communs : le nom est toujours écrit (jamais la couleur seule) ; couleurs prises dans la palette catégorielle déjà validée (cyan `#0891b2` Vinted, orange `#ea580c` leboncoin, proches des marques) ; le choix vit dans l'URL (`?p=`), les liens de la barre latérale le reportent.
+- **Critères** (écrits avant de construire) : 1. place prise dans le contenu (bas de l'en-tête, lignes visibles sans défiler) ; 2. clics pour changer de plateforme, et visibilité de la vue courante sans chercher ; 3. lisibilité des badges (taille, contraste WCAG du texte et du point) ; 4. cohérence avec le thème A ; 5. zéro erreur console (7 pages × 3 vues).
+- **Mesures** (build de production, `vite preview`, mode mock, Chromium Playwright 1440×900, thème A ; script hors dépôt) :
+
+  | Critère | A « En-tête » | B « Barre latérale » |
+  |---|---|---|
+  | 1. Bas de l'en-tête (Annonces / Affaires / Vue d'ensemble Tous) | 128 / 148 / 148 px | 128 / 148 / 148 px |
+  | 1. Lignes visibles sans défiler : Annonces / cartes Affaires | 9 / 5 | 9 / 5 |
+  | 1. Emprise du sélecteur | 252 × 40 px dans l'en-tête (place libre à droite du titre) | 100 × 127 px dans la barre latérale |
+  | 2. Clics pour changer / pour revenir à Tous | 1 / 1 | 1 / 1 |
+  | 2. Vue courante lisible | sur le sélecteur lui-même, à côté du titre (y = 36 px) | rappel 12 px en capitales dans le fil d'Ariane ; sélecteur à gauche, y = 496 px |
+  | 3. Badge : corps, hauteur | 11 px gras, 17 px (pastille) | 12 px, 12 px (point + nom) |
+  | 3. Contraste | texte sur pastille 13,7:1 (Vinted), 13,6:1 (leboncoin) | texte secondaire 6,5:1 ; point 3,4:1 / 3,3:1 (≥ 3:1 graphique) |
+  | 4. Cohérence | réutilise le contrôle segmenté existant ; deux contrôles empilés à droite sur la Vue d'ensemble (plateforme, fenêtre), distingués par le libellé « Plateforme » | reprend la pilule flottante de la navigation ; « Leboncoin » remplit tout juste les 100 px de la barre |
+  | 5. Erreurs console (21 vues) | 0 | 0 |
+
+- **Lecture** : aucune des deux ne coûte de place dans le contenu (l'en-tête garde sa hauteur). La différence est dans la lecture : en A, la vue courante se lit là où l'œil arrive (titre), et le badge pastille se repère d'un coup d'œil dans un tableau mélangé ; en B, la vue courante n'est rappelée qu'en petit dans le fil d'Ariane, et le point + nom, plus discret, se perd un peu dans la ligne marque/ville. B est plus calme dans les vues filtrées (où le badge est redondant).
+- **Retenue par défaut : A**, pour la lisibilité de la vue courante (critère 2), décisive pour un filtre global : un chiffre lu sans savoir s'il couvre une plateforme ou deux est un chiffre faux. B reste disponible par `?ui=b`. _Choix final : Axel_, sur les captures `docs/dashboard-variantes/plateformes/{a,b}-{overview,annonces,affaires}-{tous,leboncoin}.png`.
+- **Écarts** : skill `mon-design` : la Base design du vault n'a pas été lue (le `CLAUDE.md` interdit le connecteur Obsidian) et Impeccable n'a pas été lancé ; critique et audit (focus, libellés, couleur jamais seule) faits à la main.
+- **Coût** : une session de worker, deux variantes construites en série sur les mêmes composants (seule la présentation diffère, pas de worktree par option). Jauges 5 h et hebdomadaire non visibles depuis le worker.

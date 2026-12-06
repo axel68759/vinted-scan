@@ -78,6 +78,7 @@ class EventSink:
         self.dropped = 0
         self._task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self.platform = "vinted"
 
     def push(self, event: dict[str, Any]) -> None:
         loop = self._loop
@@ -98,7 +99,11 @@ class EventSink:
         except asyncio.QueueFull:
             self.dropped += 1
 
-    def start(self, pool: asyncpg.Pool, flush_interval: float = 0.5) -> None:
+    def start(
+        self, pool: asyncpg.Pool, flush_interval: float = 0.5, platform: str = "vinted"
+    ) -> None:
+        """`platform` : plateforme du processus scraper, écrite avec chaque événement."""
+        self.platform = platform
         self._loop = asyncio.get_running_loop()
         self._task = asyncio.create_task(self._run(pool, flush_interval), name="event-sink")
 
@@ -117,7 +122,7 @@ class EventSink:
             while not self.queue.empty() and len(batch) < 1000:
                 batch.append(self.queue.get_nowait())
             try:
-                await write_events(pool, batch)
+                await write_events(pool, batch, self.platform)
             except Exception as exc:  # la tâche de fond ne doit jamais mourir en silence
                 # Pas de log structuré ici (boucle) : stderr seulement.
                 print(
@@ -145,19 +150,23 @@ def to_jsonb_text(data: Any) -> str:
     return json.dumps(_jsonable(data), allow_nan=False)
 
 
-async def write_events(pool: asyncpg.Pool, batch: list[dict[str, Any]]) -> None:
+async def write_events(
+    pool: asyncpg.Pool, batch: list[dict[str, Any]], platform: str = "vinted"
+) -> None:
     async with pool.acquire() as conn, conn.transaction():
         rows = await conn.fetch(
             """
-            INSERT INTO scrape_events (ts, level, component, event, data)
-            SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::jsonb[])
-            RETURNING id, ts, level, component, event, data
+            INSERT INTO scrape_events (ts, level, component, event, data, platform)
+            SELECT *, $6::text FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[],
+                                           $5::jsonb[])
+            RETURNING id, ts, level, component, event, data, platform
             """,
             [e["ts"] for e in batch],
             [e["level"] for e in batch],
             [e["component"] for e in batch],
             [e["event"] for e in batch],
             [to_jsonb_text(e["data"]) for e in batch],
+            platform,
         )
         for r in rows:
             payload = json.dumps(
@@ -167,12 +176,13 @@ async def write_events(pool: asyncpg.Pool, batch: list[dict[str, Any]]) -> None:
                     "level": r["level"],
                     "component": r["component"],
                     "event": r["event"],
+                    "platform": r["platform"],
                     "data": json.loads(r["data"]) if isinstance(r["data"], str) else r["data"],
                 },
                 default=str,
             )
             if len(payload.encode()) > _NOTIFY_MAX:
-                payload = json.dumps({"id": r["id"], "truncated": True})
+                payload = json.dumps({"id": r["id"], "platform": r["platform"], "truncated": True})
             await conn.execute("SELECT pg_notify($1, $2)", NOTIFY_CHANNEL, payload)
 
 

@@ -122,9 +122,18 @@ _COLUMNS = (
 
 
 class Scheduler:
-    def __init__(self, settings: Settings, db: asyncpg.Pool) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: asyncpg.Pool,
+        *,
+        global_feed: bool = True,
+        platform: str = "vinted",
+    ) -> None:
         self.settings = settings
         self.db = db
+        self.global_feed = global_feed
+        self.platform = platform
         self.cursors: dict[str, Cursor] = {}
         self.in_flight: set[str] = set()
         self._wake = asyncio.Event()
@@ -133,7 +142,10 @@ class Scheduler:
     # --- chargement et création -------------------------------------------------------
 
     async def load(self) -> None:
-        rows = await self.db.fetch(f"SELECT {_COLUMNS} FROM scrape_cursors")  # noqa: S608
+        rows = await self.db.fetch(
+            f"SELECT {_COLUMNS} FROM scrape_cursors WHERE platform = $1",  # noqa: S608
+            self.platform,
+        )
         self.cursors = {r["key"]: Cursor(**dict(r)) for r in rows}
 
     async def ensure_cursors(self, leaves: list[int]) -> int:
@@ -144,21 +156,27 @@ class Scheduler:
         gone = [
             k
             for k, c in self.cursors.items()
-            if c.catalog_id is not None and c.catalog_id not in keep and k not in self.in_flight
+            if k not in self.in_flight
+            and (
+                (c.catalog_id is not None and c.catalog_id not in keep)
+                or (c.kind == "global_feed" and not self.global_feed)
+            )
         ]
         if gone and leaves:
             # Retirés de la mémoire avant l'attente : aucun worker ne peut les prendre entre-temps.
             removed = {k: self.cursors.pop(k) for k in gone}
             try:
                 await self.db.execute(
-                    "DELETE FROM scrape_cursors WHERE key = ANY($1::text[])", gone
+                    "DELETE FROM scrape_cursors WHERE platform = $2 AND key = ANY($1::text[])",
+                    gone,
+                    self.platform,
                 )
             except BaseException:
                 self.cursors.update(removed)
                 raise
             log.info("scheduler.cursors_removed", removed=len(gone))
         new: list[Cursor] = []
-        if GLOBAL_KEY not in self.cursors:
+        if self.global_feed and GLOBAL_KEY not in self.cursors:
             new.append(Cursor(GLOBAL_KEY, "global_feed", None, next_run_at=now))
         for i, cid in enumerate(leaves):
             if feed_key(cid) not in self.cursors:
@@ -188,8 +206,9 @@ class Scheduler:
         await self.db.executemany(
             """
             INSERT INTO scrape_cursors (key, kind, catalog_id, price_from_cents, price_to_cents,
-                parent_key, page, state, depth, next_run_at, interval_s)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (key) DO NOTHING
+                parent_key, page, state, depth, next_run_at, interval_s, platform)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (platform, key) DO NOTHING
             """,
             [
                 (
@@ -204,6 +223,7 @@ class Scheduler:
                     c.depth,
                     c.next_run_at,
                     c.interval_s,
+                    self.platform,
                 )
                 for c in cursors
             ],
@@ -215,7 +235,7 @@ class Scheduler:
             UPDATE scrape_cursors SET page = $2, state = $3, next_run_at = $4, interval_s = $5,
                 last_run_at = $6, last_new = $7, items_seen = $8, runs = $9, cycle = $10,
                 done_at = CASE WHEN $3 = 'done' THEN now() ELSE done_at END, updated_at = now()
-            WHERE key = $1
+            WHERE platform = $11 AND key = $1
             """,
             c.key,
             c.page,
@@ -227,6 +247,7 @@ class Scheduler:
             c.items_seen,
             c.runs,
             c.cycle,
+            self.platform,
         )
 
     async def split(self, parent: Cursor) -> list[Cursor]:
@@ -251,8 +272,10 @@ class Scheduler:
             await conn.executemany(
                 """
                 INSERT INTO scrape_cursors (key, kind, catalog_id, price_from_cents, price_to_cents,
-                    parent_key, depth, cycle) VALUES ($1, 'backfill', $2, $3, $4, $5, $6, $7)
-                ON CONFLICT (key) DO UPDATE SET state = 'pending', page = 1, next_run_at = now()
+                    parent_key, depth, cycle, platform)
+                VALUES ($1, 'backfill', $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT (platform, key) DO UPDATE
+                    SET state = 'pending', page = 1, next_run_at = now()
                 """,
                 [
                     (
@@ -263,18 +286,21 @@ class Scheduler:
                         c.parent_key,
                         c.depth,
                         c.cycle,
+                        self.platform,
                     )
                     for c in children
                 ],
             )
             await conn.execute(
                 "UPDATE scrape_cursors SET state = 'split', runs = $2, last_run_at = $3,"
-                " items_seen = $4, last_new = $5, updated_at = now() WHERE key = $1",
+                " items_seen = $4, last_new = $5, updated_at = now()"
+                " WHERE platform = $6 AND key = $1",
                 parent.key,
                 parent.runs,
                 parent.last_run_at,
                 parent.items_seen,
                 parent.last_new,
+                self.platform,
             )
         # Seulement après la transaction : un échec laisse le parent « pending », à refaire.
         parent.state = "split"
@@ -349,9 +375,10 @@ class Scheduler:
         # Une seule instruction : un arrêt brutal ne laisse pas la moitié des tranches en arrière.
         await self.db.execute(
             "UPDATE scrape_cursors SET state = 'pending', page = 1, cycle = $1, next_run_at = $2,"
-            " updated_at = now() WHERE kind = 'backfill' AND state = 'done'",
+            " updated_at = now() WHERE platform = $3 AND kind = 'backfill' AND state = 'done'",
             cycle,
             now,
+            self.platform,
         )
         for c in bf:
             if c.state == "done":

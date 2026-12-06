@@ -1,6 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ArrowDownToLine, Eraser, Pause, Play } from "lucide-react";
-import { api, type LogEvent, type LogLevel, type StreamStatus } from "../api";
+import { api, type LogEvent, type LogLevel, type Platform, type StreamStatus } from "../api";
+import { PlatformBadge } from "../components/Platform";
+import { usePlatform } from "../platform/PlatformContext";
 import { Card, PageHeader, Status, type Tone } from "../components/ui";
 import { Segmented } from "../components/Segmented";
 import { initialLiveState, liveReducer, matchesFilter, type LiveFilter } from "../lib/liveReducer";
@@ -24,7 +26,7 @@ const STATUS_TEXT: Record<StreamStatus, [Tone, string]> = {
 
 const FLUSH_MS = 100;
 
-const Row = memo(function Row({ e }: { e: LogEvent }) {
+const Row = memo(function Row({ e, showPlatform }: { e: LogEvent; showPlatform: boolean }) {
   const fields = eventFields(e.data);
   return (
     <div className="log-row" data-level={e.level}>
@@ -32,6 +34,11 @@ const Row = memo(function Row({ e }: { e: LogEvent }) {
         {formatTimeMs(e.ts)}
       </time>
       <span className="log-level">{LEVEL_LABEL[e.level] ?? e.level}</span>
+      {showPlatform && (
+        <span className="log-plat">
+          <PlatformBadge platform={e.platform ?? "vinted"} />
+        </span>
+      )}
       <span className="log-comp">{e.component}</span>
       <span className="log-event">{e.event}</span>
       <span className="log-fields">
@@ -46,7 +53,16 @@ const Row = memo(function Row({ e }: { e: LogEvent }) {
   );
 });
 
+/** Le flux SSE n'est pas filtré côté serveur : on garde ici les lignes de la plateforme choisie. */
+const ofPlatform = (e: LogEvent, platform: Platform | undefined) => !platform || (e.platform ?? "vinted") === platform;
+
 export default function LivePage() {
+  const [platform] = usePlatform();
+  // Changer de plateforme repart d'un journal vide (historique filtré par l'API, puis flux).
+  return <LiveView key={platform ?? "all"} platform={platform} />;
+}
+
+function LiveView({ platform }: { platform: Platform | undefined }) {
   const [state, dispatch] = useReducer(liveReducer, undefined, () => initialLiveState());
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [minLevel, setMinLevel] = useState<LogLevel>("debug");
@@ -65,20 +81,24 @@ export default function LivePage() {
     const startStream = (lastId?: number) => {
       if (!alive) return;
       off = api.stream(
-        (e) => batch.push(e),
+        (e) => {
+          if (ofPlatform(e, platform)) batch.push(e);
+        },
         (s) => alive && setStatus(s),
         lastId,
+        platform,
       );
     };
     let historyRetry: ReturnType<typeof setTimeout> | null = null;
     // Historique indisponible (API qui redémarre) : le flux part tout de suite, et l'historique
     // est redemandé avec backoff ; le réducteur fusionne les lignes plus anciennes à leur place.
     const loadHistory = (attempt: number) => {
-      api.events({ limit: 500 }).then(
+      api.events({ limit: 500, platform }).then(
         (events) => {
           if (!alive) return;
           dispatch({ type: "seed", events });
-          if (!off) startStream(events.reduce((m, e) => Math.max(m, e.id), 0));
+          // Historique vide : le flux part du direct (un id 0 ferait rejouer toute la table).
+          if (!off) startStream(events.length ? Math.max(...events.map((e) => e.id)) : undefined);
         },
         () => {
           if (!alive) return;
@@ -100,7 +120,7 @@ export default function LivePage() {
       if (historyRetry) clearTimeout(historyRetry);
       clearInterval(flush);
     };
-  }, []);
+  }, [platform]);
 
   const allComponents = useMemo(() => {
     const s = new Set<string>(["client", "scheduler", "feed", "backfill", "catalogs", "stats", "scraper"]);
@@ -174,11 +194,11 @@ export default function LivePage() {
         </label>
       </div>
       <Card className="card-flush live-card">
-        <div className="log" ref={listRef} onScroll={onScroll} role="log" aria-label="Journal en direct" aria-live="off" tabIndex={0}>
+        <div className="log" data-platforms={platform ? undefined : "all"} ref={listRef} onScroll={onScroll} role="log" aria-label="Journal en direct" aria-live="off" tabIndex={0}>
           {visible.map((e) => (
-            <Row key={e.id} e={e} />
+            <Row key={e.id} e={e} showPlatform={!platform} />
           ))}
-          {!visible.length && <p className="empty">Aucune ligne ne correspond aux filtres.</p>}
+          {!visible.length && <p className="empty">{state.lines.length ? "Aucune ligne ne correspond aux filtres." : "Aucune ligne pour le moment : le journal se remplit dès que le scraper écrit."}</p>}
         </div>
         <div className="log-foot">
           <span>

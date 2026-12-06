@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Heart, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Heart, MapPin, Search } from "lucide-react";
 import { api, type ItemsQuery, type ItemsSort } from "../api";
 import { useApi } from "../hooks/useApi";
 import { useNow } from "../hooks/useNow";
 import { Card, Empty, LoadState, PageHeader } from "../components/ui";
 import { CatalogSelect } from "../components/CatalogSelect";
 import { ExternalLink, ItemPhoto } from "../components/ItemPhoto";
+import { PlatformBadge } from "../components/Platform";
+import { usePlatform, usePlatformCatalog } from "../platform/PlatformContext";
+import { platformLabel } from "../platform/platforms";
 import { formatCents, formatInt, formatRelative, shortPath } from "../lib/format";
 
 const PAGE = 50;
@@ -37,11 +40,15 @@ export function eurosToCents(raw: string): number | undefined {
 export default function ItemsPage() {
   const [q, setQ] = useState("");
   const [brand, setBrand] = useState("");
-  const [catalogId, setCatalogId] = useState<number | undefined>();
+  const [platform] = usePlatform();
+  const [catalogId, setCatalogId] = usePlatformCatalog(platform);
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [sort, setSort] = useState<ItemsSort>("recent");
-  const [page, setPage] = useState(0);
+  const [pageState, setPageState] = useState<{ page: number; platform: typeof platform }>({ page: 0, platform });
+  // Changer de plateforme ramène aussi à la première page.
+  const page = pageState.platform === platform ? pageState.page : 0;
+  const setPage = (next: number | ((p: number) => number)) => setPageState({ page: typeof next === "function" ? next(page) : next, platform });
   const now = useNow(30_000);
 
   const qDeb = useDebounced(q.trim(), 250);
@@ -57,10 +64,11 @@ export default function ItemsPage() {
     sort,
     limit: PAGE,
     offset: page * PAGE,
+    platform,
   };
   const key = JSON.stringify(query);
   const res = useApi(() => api.items(query), key);
-  const brands = useApi(() => api.market({ days: 30 }).then((m) => m.top_brands.map((b) => b.brand)), "brands");
+  const brands = useApi(() => api.market({ days: 30, platform }).then((m) => m.top_brands.map((b) => b.brand)), `brands-${platform ?? ""}`);
 
   // Tout changement de filtre ramène à la première page.
   const reset = <T,>(set: (v: T) => void) => (v: T) => {
@@ -81,7 +89,7 @@ export default function ItemsPage() {
             <input type="search" placeholder="Titre ou marque" value={q} onChange={(e) => reset(setQ)(e.target.value)} />
           </span>
         </label>
-        <CatalogSelect value={catalogId} onChange={reset(setCatalogId)} />
+        <CatalogSelect value={catalogId} onChange={reset(setCatalogId)} platform={platform} />
         <label className="field">
           <span className="field-label">Marque</span>
           <input list="brands" placeholder="Toutes" value={brand} onChange={(e) => reset(setBrand)(e.target.value)} />
@@ -115,7 +123,7 @@ export default function ItemsPage() {
       ) : (
         <Card className="card-flush" dim={res.loading}>
           {res.data.items.length === 0 ? (
-            <Empty>Aucune annonce ne correspond à ces filtres.</Empty>
+            <Empty>{platform && total === 0 && !query.q && !query.brand && !query.catalog_id && query.min_price === undefined && query.max_price === undefined ? `Aucune annonce ${platformLabel(platform)} collectée pour le moment.` : "Aucune annonce ne correspond à ces filtres."}</Empty>
           ) : (
             <div className="table-wrap">
               <table className="table table-items">
@@ -142,15 +150,25 @@ export default function ItemsPage() {
                 </thead>
                 <tbody>
                   {res.data.items.map((it) => (
-                    <tr key={it.id}>
+                    <tr key={`${it.platform}-${it.id}`}>
                       <td>
                         <ItemPhoto src={it.photo_url} alt="" className="thumb" />
                       </td>
                       <td>
-                        <ExternalLink href={it.url} className="item-title">
+                        <ExternalLink href={it.url} className="item-title" label={`${it.title} (voir l'annonce sur ${platformLabel(it.platform)})`}>
                           {it.title}
                         </ExternalLink>
-                        <span className="muted item-brand">{it.brand}</span>
+                        <span className="item-sub">
+                          <PlatformBadge platform={it.platform} />
+                          {it.brand && <span className="muted">{it.brand}</span>}
+                          {it.city && (
+                            <span className="muted item-city">
+                              <MapPin size={12} aria-hidden="true" />
+                              {it.city}
+                              {it.zipcode ? ` (${it.zipcode.slice(0, 2)})` : ""}
+                            </span>
+                          )}
+                        </span>
                       </td>
                       <td className="muted" title={it.catalog_path ?? undefined}>
                         {shortPath(it.catalog_path)}
@@ -169,6 +187,7 @@ export default function ItemsPage() {
           )}
           <nav className="pager" aria-label="Pagination">
             <span className="muted">
+              {res.data.total_capped ? "Plus de " : ""}
               {formatInt(total)} annonces · page {formatInt(page + 1)} sur {formatInt(pages)}
             </span>
             <div className="toolbar">
