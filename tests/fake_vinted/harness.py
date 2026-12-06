@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 import uvicorn
@@ -26,7 +27,7 @@ def free_port() -> int:
 @dataclass
 class Harness:
     url: str
-    fake: Fake
+    fake: Any  # Fake du faux Vinted ou du faux leboncoin
     proxies: dict[str, str]  # nom -> URL du proxy
 
     def admin(self, path: str, **body: object) -> None:
@@ -38,16 +39,23 @@ async def fake_vinted(
     proxy_names: tuple[str, ...] = (), initial: int = 3000, rate: float = 0
 ) -> AsyncIterator[Harness]:
     fake = Fake(initial=initial, rate=rate)
+    async with fake_server(create_app(fake), fake, proxy_names) as h:
+        yield h
+
+
+@asynccontextmanager
+async def fake_server(
+    app: Any, fake: Any, proxy_names: tuple[str, ...] = ()
+) -> AsyncIterator[Harness]:
+    """Un faux serveur (Vinted ou leboncoin) dans un thread, et ses faux proxies nommés."""
     port = free_port()
-    server = uvicorn.Server(
-        uvicorn.Config(create_app(fake), host="127.0.0.1", port=port, log_level="warning")
-    )
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started:
         if time.monotonic() > deadline:
-            raise RuntimeError("faux Vinted pas démarré")
+            raise RuntimeError("faux serveur pas démarré")
         await asyncio.sleep(0.05)
     client = httpx.AsyncClient(timeout=30)
     servers = []
