@@ -101,6 +101,9 @@ Un second processus scraper, `scraper-lbc`, scrape leboncoin (catégories mode e
 #   VSCAN_LBC_PROXY_URLS=http://user:pass@hote:port,...   (proxies résidentiels : Datadome
 #                                                          refuse l'IP du VPS, voir docs/leboncoin-api.md)
 #   VSCAN_LBC_PROXY_BUDGET_BYTES=1000000000               (optionnel)
+#   VSCAN_LBC_PROXY_FILE, VSCAN_LBC_CATALOG_IDS, VSCAN_LBC_WORKERS_PER_PROXY,
+#   VSCAN_LBC_BOOST_MIN_INTERVAL_S                        (optionnels, mêmes rôles que sans LBC_)
+# Les autres réglages VSCAN_* du .env (intervalles, cooldowns, seuils) valent pour les deux.
 docker compose --profile leboncoin up -d scraper-lbc
 docker compose logs -f scraper-lbc
 ```
