@@ -1,0 +1,9 @@
+{
+  "items": 3000,
+  "items_sha256": "01a7cfe2ab789cfe92180b8e21337327c93153268c08c9a7e2e1115504f8936f",
+  "cursors": 113,
+  "cursors_sha256": "5aca595aab5a63e50066a4c534dd4cdf7607da54598c42c3150376e0d57c490e",
+  "catalogs": 20,
+  "catalogs_sha256": "988811498b29257b05a21ea43904046333c5e08d85fc5e064488459fc474c340",
+  "price_history_rows": 3000
+}
