@@ -87,8 +87,8 @@ def make_ad(i: int) -> dict[str, Any]:
         "price": [price],
         "price_cents": price * 100,
         "images": {
-            "thumb_url": f"https://img.example/lbc/{ad_id}.jpg",
-            "urls": [f"https://img.example/lbc/{ad_id}-large.jpg"],
+            "thumb_url": f"https://images.example/lbc/{ad_id}.jpg",
+            "urls": [f"https://images.example/lbc/{ad_id}-large.jpg"],
         },
         "attributes": attributes,
         "location": {
