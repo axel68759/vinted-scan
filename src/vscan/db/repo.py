@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import asyncpg
 
 from vscan.db import Conn
-from vscan.sources.base import Catalog, Item
+from vscan.sources.base import Catalog, Item, Platform
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,14 +30,15 @@ _CHUNK = 200
 _UPSERT_SQL = """
 INSERT INTO items AS i (
     id, title, price_cents, total_price_cents, currency, brand, size, condition, catalog_id,
-    seller_id, seller_business, url, photo_url, favourite_count, view_count, promoted, source
+    seller_id, seller_business, url, photo_url, favourite_count, view_count, promoted, source,
+    city, zipcode, platform
 )
-SELECT * FROM unnest(
+SELECT *, $20::text FROM unnest(
     $1::bigint[], $2::text[], $3::bigint[], $4::bigint[], $5::text[], $6::text[], $7::text[],
     $8::text[], $9::int[], $10::bigint[], $11::bool[], $12::text[], $13::text[], $14::bigint[],
-    $15::bigint[], $16::bool[], $17::text[]
+    $15::bigint[], $16::bool[], $17::text[], $18::text[], $19::text[]
 )
-ON CONFLICT (id) DO UPDATE SET
+ON CONFLICT (platform, id) DO UPDATE SET
     title = EXCLUDED.title,
     price_cents = EXCLUDED.price_cents,
     total_price_cents = EXCLUDED.total_price_cents,
@@ -53,6 +54,8 @@ ON CONFLICT (id) DO UPDATE SET
     favourite_count = COALESCE(EXCLUDED.favourite_count, i.favourite_count),
     view_count = COALESCE(EXCLUDED.view_count, i.view_count),
     promoted = EXCLUDED.promoted,
+    city = COALESCE(EXCLUDED.city, i.city),
+    zipcode = COALESCE(EXCLUDED.zipcode, i.zipcode),
     last_seen_at = now()
 """
 
@@ -63,8 +66,11 @@ async def upsert_items(
     *,
     source: str,
     catalog_id: int | None = None,
+    platform: Platform = "vinted",
 ) -> UpsertResult:
-    """Insère ou met à jour un lot d'annonces. Idempotent : rejouer le même lot ne crée rien."""
+    """Insère ou met à jour un lot d'annonces. Idempotent : rejouer le même lot ne crée rien.
+
+    `catalog_id` : catégorie de la recherche ; à défaut, celle lue dans l'annonce (leboncoin)."""
     uniq: dict[int, Item] = {}
     for it in items:
         uniq[it.id] = it
@@ -78,9 +84,9 @@ async def upsert_items(
         ids = [r.id for r in chunk]
         if isinstance(conn, asyncpg.Pool):
             async with conn.acquire() as c:
-                results.append(await _upsert(c, chunk, ids, source, catalog_id))
+                results.append(await _upsert(c, chunk, ids, source, catalog_id, platform))
         else:
-            results.append(await _upsert(conn, chunk, ids, source, catalog_id))
+            results.append(await _upsert(conn, chunk, ids, source, catalog_id, platform))
     return UpsertResult(
         new_ids=[i for r in results for i in r.new_ids],
         updated=sum(r.updated for r in results),
@@ -95,21 +101,28 @@ async def _upsert(
     ids: list[int],
     source: str,
     catalog_id: int | None,
+    platform: Platform,
 ) -> UpsertResult:
+    cats = [catalog_id if catalog_id is not None else r.catalog_id for r in rows]
     async with conn.transaction():
         # Verrou consultatif par id, pris dans l'ordre croissant : deux lots qui partagent des
         # annonces (même nouvelles, donc sans ligne à verrouiller) s'attendent au lieu de se
         # compter deux fois ou de s'interbloquer. Les ids d'annonces sont > 0 ; le verrou des
-        # migrations est négatif.
+        # migrations est négatif. Deux plateformes peuvent partager un id : le verrou est
+        # alors simplement commun (un peu plus d'attente, jamais d'erreur).
         await conn.execute(
             "SELECT pg_advisory_xact_lock(id) FROM unnest($1::bigint[]) AS id ORDER BY id", ids
         )
         rows_prev = await conn.fetch(
-            "SELECT id, price_cents, catalog_id FROM items WHERE id = ANY($1::bigint[])", ids
+            "SELECT id, price_cents, catalog_id FROM items"
+            " WHERE platform = $2 AND id = ANY($1::bigint[])",
+            ids,
+            platform,
         )
         prev = {r["id"]: r["price_cents"] for r in rows_prev}
-        attributed = (
-            sum(1 for r in rows_prev if r["catalog_id"] is None) if catalog_id is not None else 0
+        known_cat = {r.id: c for r, c in zip(rows, cats, strict=True)}
+        attributed = sum(
+            1 for r in rows_prev if r["catalog_id"] is None and known_cat.get(r["id"]) is not None
         )
         await conn.execute(
             _UPSERT_SQL,
@@ -121,7 +134,7 @@ async def _upsert(
             [r.brand for r in rows],
             [r.size for r in rows],
             [r.condition for r in rows],
-            [catalog_id] * len(rows),
+            cats,
             [r.seller_id for r in rows],
             [r.seller_business for r in rows],
             [r.url for r in rows],
@@ -130,6 +143,9 @@ async def _upsert(
             [r.view_count for r in rows],
             [r.promoted for r in rows],
             [source] * len(rows),
+            [r.city for r in rows],
+            [r.zipcode for r in rows],
+            platform,
         )
         new_ids = [r.id for r in rows if r.id not in prev]
         changed = [r for r in rows if r.id in prev and prev[r.id] != r.price_cents]
@@ -138,10 +154,12 @@ async def _upsert(
         ]
         if history:
             await conn.execute(
-                "INSERT INTO item_price_history (item_id, price_cents)"
-                " SELECT * FROM unnest($1::bigint[], $2::bigint[]) ON CONFLICT DO NOTHING",
+                "INSERT INTO item_price_history (item_id, price_cents, platform)"
+                " SELECT *, $3::text FROM unnest($1::bigint[], $2::bigint[])"
+                " ON CONFLICT DO NOTHING",
                 [h[0] for h in history],
                 [h[1] for h in history],
+                platform,
             )
     return UpsertResult(
         new_ids=new_ids,
@@ -151,17 +169,22 @@ async def _upsert(
     )
 
 
-async def upsert_catalogs(conn: asyncpg.Connection | asyncpg.Pool, cats: dict[int, Catalog]) -> int:
+async def upsert_catalogs(
+    conn: asyncpg.Connection | asyncpg.Pool,
+    cats: dict[int, Catalog],
+    platform: Platform = "vinted",
+) -> int:
     if not cats:
         return 0
     vals = list(cats.values())
     await conn.execute(
         """
-        INSERT INTO catalogs (id, parent_id, title, url, depth, is_leaf, path)
-        SELECT * FROM unnest($1::int[], $2::int[], $3::text[], $4::text[], $5::smallint[],
-                             $6::bool[], $7::text[])
-        ON CONFLICT (id) DO UPDATE SET parent_id = EXCLUDED.parent_id, title = EXCLUDED.title,
-            url = EXCLUDED.url, depth = EXCLUDED.depth, is_leaf = EXCLUDED.is_leaf,
+        INSERT INTO catalogs (id, parent_id, title, url, depth, is_leaf, path, platform)
+        SELECT *, $8::text FROM unnest($1::int[], $2::int[], $3::text[], $4::text[],
+                                       $5::smallint[], $6::bool[], $7::text[])
+        ON CONFLICT (platform, id) DO UPDATE SET parent_id = EXCLUDED.parent_id,
+            title = EXCLUDED.title, url = EXCLUDED.url, depth = EXCLUDED.depth,
+            is_leaf = EXCLUDED.is_leaf,
             path = EXCLUDED.path, updated_at = now()
         """,
         [c.id for c in vals],
@@ -171,11 +194,13 @@ async def upsert_catalogs(conn: asyncpg.Connection | asyncpg.Pool, cats: dict[in
         [c.depth for c in vals],
         [c.is_leaf for c in vals],
         [c.path for c in vals],
+        platform,
     )
     # Catégories disparues de l'arbre : gardées (des annonces y renvoient) mais plus balayées.
     await conn.execute(
         "UPDATE catalogs SET is_leaf = false, updated_at = now()"
-        " WHERE is_leaf AND NOT (id = ANY($1::int[]))",
+        " WHERE platform = $2 AND is_leaf AND NOT (id = ANY($1::int[]))",
         [c.id for c in vals],
+        platform,
     )
     return len(vals)

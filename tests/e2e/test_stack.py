@@ -202,7 +202,7 @@ def test_6_crashed_scraper_restarts_and_resumes_its_cursors() -> None:
     # Preuve par les événements du NOUVEAU processus (horodatés après son démarrage, donc
     # ni l'ancien processus juste avant le kill, ni un relevé trop tardif) : la première page
     # qu'il traite pour une tranche en cours est sa page sauvegardée, pas la page 1.
-    restarted_at = sql("SELECT started_at FROM scraper_heartbeat WHERE id = 1")
+    restarted_at = sql("SELECT started_at FROM scraper_heartbeat WHERE platform = 'vinted'")
 
     def first_pages_after_restart() -> dict[str, int]:
         rows = sql(

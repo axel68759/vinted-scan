@@ -205,7 +205,8 @@ def create_app(fake: Fake | None = None) -> FastAPI:
         if not request.cookies.get("access_token_web"):
             return JSONResponse({"code": "UNAUTHORIZED"}, status_code=401)
         q = request.query_params
-        state.queries.append(json.dumps(sorted(q.multi_items())))
+        if len(state.queries) < 100_000:  # borné : le faux Vinted tourne en continu en e2e
+            state.queries.append(json.dumps(sorted(q.multi_items())))
         try:
             page = int(q.get("page", "1"))
             per_page = min(int(q.get("per_page", "96")), 96)

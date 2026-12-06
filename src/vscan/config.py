@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import quote
 
 from pydantic import Field, SecretStr
@@ -20,6 +21,9 @@ class Settings(BaseSettings):
     db_user: str = "vscan"
     db_password: SecretStr = SecretStr("vscan")
     db_name: str = "vscan"
+
+    # Plateforme scrapée par CE processus (un processus scraper par plateforme).
+    platform: Literal["vinted", "leboncoin"] = "vinted"
 
     # Cibles Vinted (surchargées par le faux serveur en test).
     vinted_web_url: str = "https://www.vinted.fr"

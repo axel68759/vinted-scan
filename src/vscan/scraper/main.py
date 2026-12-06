@@ -21,19 +21,23 @@ from vscan.scraper.engine import Engine
 log = get_logger("scraper")
 
 
-async def heartbeat(pool: asyncpg.Pool, status: dict[str, Any], interval: float = 10.0) -> None:
+async def heartbeat(
+    pool: asyncpg.Pool, status: dict[str, Any], platform: str = "vinted", interval: float = 10.0
+) -> None:
     started = datetime.now(UTC)
     while True:
         await pool.execute(
             """
-            INSERT INTO scraper_heartbeat (id, started_at, last_beat_at, version, status)
-            VALUES (1, $1, now(), $2, $3::jsonb)
-            ON CONFLICT (id) DO UPDATE SET last_beat_at = now(), started_at = EXCLUDED.started_at,
-                version = EXCLUDED.version, status = EXCLUDED.status
+            INSERT INTO scraper_heartbeat (platform, started_at, last_beat_at, version, status)
+            VALUES ($4, $1, now(), $2, $3::jsonb)
+            ON CONFLICT (platform) DO UPDATE SET last_beat_at = now(),
+                started_at = EXCLUDED.started_at, version = EXCLUDED.version,
+                status = EXCLUDED.status
             """,
             started,
             __version__,
             json.dumps(status, default=str),
+            platform,
         )
         await asyncio.sleep(interval)
 
@@ -48,8 +52,8 @@ async def main(settings: Settings | None = None) -> None:
     pool = await connect_pool(settings.dsn(), max_size=8)
     async with pool.acquire() as conn:
         applied = await migrate(conn)
-    SINK.start(pool)
-    log.info("scraper.start", version=__version__, migrations=applied)
+    SINK.start(pool, platform=settings.platform)
+    log.info("scraper.start", version=__version__, migrations=applied, platform=settings.platform)
     status: dict[str, Any] = {"state": "running"}
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -58,7 +62,7 @@ async def main(settings: Settings | None = None) -> None:
             loop.add_signal_handler(sig, stop.set)
     engine = Engine(settings, pool, status)
     tasks = [
-        asyncio.create_task(heartbeat(pool, status), name="heartbeat"),
+        asyncio.create_task(heartbeat(pool, status, settings.platform), name="heartbeat"),
         asyncio.create_task(engine.run(), name="engine"),
     ]
     waiter = asyncio.create_task(stop.wait())

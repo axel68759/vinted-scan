@@ -88,5 +88,6 @@ def event_row(r: asyncpg.Record) -> dict[str, Any]:
         "level": r["level"],
         "component": r["component"],
         "event": r["event"],
+        "platform": r["platform"],
         "data": json.loads(data) if isinstance(data, str) else data,
     }

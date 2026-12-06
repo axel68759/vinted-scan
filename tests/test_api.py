@@ -39,8 +39,8 @@ async def seeded(clean: asyncpg.Pool) -> asyncpg.Pool:
         " VALUES ('p01-aaaa', true, 0.9, 1.5)"
     )
     await clean.execute(
-        "INSERT INTO scraper_heartbeat (id, started_at, last_beat_at, version, status)"
-        " VALUES (1, now(), now(), '0.1.0', '{\"state\": \"running\"}')"
+        "INSERT INTO scraper_heartbeat (platform, started_at, last_beat_at, version, status)"
+        " VALUES ('vinted', now(), now(), '0.1.0', '{\"state\": \"running\"}')"
     )
     await clean.execute(
         "INSERT INTO scrape_cursors (key, kind, catalog_id, last_run_at, items_seen)"
@@ -92,8 +92,12 @@ def test_rest_endpoints_shapes(client: TestClient) -> None:
     assert client.get("/api/items", params={"sort": "nope"}).status_code == 422
     assert len(client.get("/api/catalogs").json()) == 3
     # Une catégorie parente couvre ses sous-catégories (comme /api/market).
-    assert client.get("/api/items", params={"catalog_id": 1}).json()["total"] == 37
-    assert [d["id"] for d in client.get("/api/deals", params={"catalog_id": 1}).json()] == [1]
+    vinted_cat = {"catalog_id": 1, "platform": "vinted"}
+    assert client.get("/api/items", params=vinted_cat).json()["total"] == 37
+    assert [d["id"] for d in client.get("/api/deals", params=vinted_cat).json()] == [1]
+    # Une catégorie sans plateforme est ambiguë (les ids se recouvrent entre plateformes).
+    for path in ("/api/items", "/api/deals", "/api/market"):
+        assert client.get(path, params={"catalog_id": 1}).status_code == 422
 
 
 def test_recent_sort_pages_without_duplicates(client: TestClient) -> None:
@@ -269,8 +273,9 @@ async def test_catalog_filter_can_use_an_index(seeded: asyncpg.Pool) -> None:
         plan = "\n".join(
             r[0]
             for r in await conn.fetch(
-                f"EXPLAIN SELECT id FROM items i WHERE {subtree_filter('$1')}",
+                f"EXPLAIN SELECT id FROM items i WHERE {subtree_filter('$1', '$2')}",
                 1,
+                "vinted",
             )
         )
         await conn.execute("RESET enable_seqscan")
